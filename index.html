@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self'; img-src 'self' data:; media-src 'self' blob:">
+<meta name="description" content="中英即時翻譯（PocketTTS）：聽你說話、翻譯，再用你的聲音唸出來">
+<title>即時翻譯</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top">
+  <button id="back" class="icon" aria-label="返回" hidden><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+  <div><h1 id="title">即時翻譯</h1><button id="summary" title="更改"></button></div>
+  <button id="gear" class="icon" aria-label="設定"><svg viewBox="0 0 24 24"><path d="M4 7h9.400M18.600 7H20M4 17h1.400M10.600 17H20"/><circle cx="16" cy="7" r="2.600"/><circle cx="8" cy="17" r="2.600"/></svg></button>
+</header>
+
+<main id="talk" class="view">
+  <div id="chat" aria-live="polite"></div>
+  <div id="welcome"><b id="welcome-title"></b><span id="welcome-text"></span><button id="go-record" class="primary" hidden>去錄音</button></div>
+</main>
+
+<main id="settings" class="view" hidden>
+  <div class="column">
+    <section><h2>翻譯方向</h2><p id="direction-note" class="caption"></p>
+      <div id="direction" class="segments" role="group" aria-label="翻譯方向"><button value="auto">中英互譯</button><button value="zh">中翻英</button><button value="en">英翻中</button></div></section>
+    <section><h2>聲音從哪裡出來</h2><p id="route-note" class="caption"></p>
+      <div id="route" class="segments" role="group" aria-label="聲音從哪裡出來"><button value="speaker">喇叭</button><button value="headphones">耳機</button></div></section>
+    <section><h2>你的聲音</h2>
+      <p id="reference" class="caption">還沒有參考聲音。只使用你自己或經同意的聲音。</p>
+      <p class="caption">用平常的速度說 5～10 秒，內容不限，也可以唸這句：<span class="script">今天天氣很好，我想到公園散步，順便買一杯熱咖啡，和朋友聊聊最近的生活。</span></p>
+      <div class="buttons">
+        <button id="record" class="primary">錄音</button>
+        <button id="hear" disabled>試聽</button>
+        <button id="open">載入音檔</button>
+        <button id="forget" disabled>刪除</button>
+        <input type="file" id="file" accept="audio/*" hidden>
+      </div>
+      <p class="caption">錄音只存在這個瀏覽器裡，下次打開不用重錄。</p></section>
+    <section><h2>唸英文的聲音</h2><p class="caption">中文一律用你的聲音唸</p>
+      <div id="voices" class="chips" role="group" aria-label="唸英文的聲音"><button value="mine">我的</button><button value="anna">Anna</button><button value="vera">Vera</button><button value="charles">Charles</button><button value="michael">Michael</button></div></section>
+    <section id="engine" hidden><h2>翻譯模型</h2><p id="engine-note" class="caption"></p></section>
+    <section><h2>麥克風與喇叭</h2>
+      <div class="fields">
+        <label>麥克風<select id="input"><option value="">系統預設</option></select></label>
+        <label id="output-row" hidden>喇叭或耳機<select id="output"><option value="">系統預設</option></select></label>
+        <label>停頓幾秒算說完<select id="pause"><option>0.4</option><option selected>0.6</option><option>0.8</option><option>1.2</option></select></label>
+        <label>每個模型的執行緒<select id="threads"></select></label>
+        <label class="check"><input type="checkbox" id="denoise" checked> 麥克風降噪（瀏覽器內建）</label>
+      </div></section>
+    <section><h2>外觀</h2><div id="theme" class="segments" role="group" aria-label="外觀"><button value="light">淺色</button><button value="dark">深色</button></div></section>
+    <button id="clear" class="wide danger">清除對話</button>
+    <button id="to-lab" class="wide">語音合成評估工具</button>
+    <p class="caption center">聲音和文字只在這台電腦上處理，不會上傳。<br><a href="https://github.com/sdgodee86/realtime-translator-web">原始碼與說明</a></p>
+  </div>
+</main>
+
+<main id="lab" class="view" hidden>
+  <div class="column wide-column">
+  <section>
+    <p class="caption">評估 PocketTTS 的速度與品質。參考聲音、裝置和執行緒沿用設定裡的。</p>
+    <label class="mode">模式<select id="mode"><option value="">中文，直接唸</option><option value="auto">中英互譯（自動判斷你說的語言）</option><option value="en">英文翻成中文再唸</option><option value="zh">中文翻成英文再唸</option></select></label>
+    <label class="mode" id="voice-row" hidden>英文聲音<select id="voice"><option value="mine">我的聲音（用參考聲音）</option><option value="anna">內建：Anna（女）</option><option value="vera">內建：Vera（女）</option><option value="charles">內建：Charles（男）</option><option value="michael">內建：Michael（男）</option></select></label>
+    <label class="mode">出聲方式<select id="opening"><option value="smooth">較順（句首多等一下，中途少停頓）</option><option value="quick">快出聲（中途較容易停下來等字）</option></select></label>
+    <textarea id="text" rows="4" aria-label="要合成的文字">你好，很高興認識你。今天下午可能會下雨，出門記得帶一把傘。</textarea>
+    <p id="preview" aria-live="polite"></p>
+    <p id="translated" aria-live="polite" hidden></p>
+    <div class="buttons">
+      <button id="speak" class="primary">合成並播放</button>
+      <button id="dictate">用說的</button>
+      <button id="typing">邊打字邊合成</button>
+      <button id="talking">邊講邊合成</button>
+      <button id="stop" disabled>停止</button>
+    </div>
+    <label class="check"><input type="checkbox" id="headphones"> 我戴耳機（邊講邊合成時會跟著你唸；沒戴時每次停頓才唸一句）</label>
+  </section>
+  <section>
+    <h2>結果</h2>
+    <div class="scroll">
+      <table>
+        <thead><tr><th></th><th>文字</th><th title="開始合成到第一塊聲音產生">首塊 ms</th><th title="開始合成到喇叭出聲；邊講邊合成時，從那些字說完開始算">出聲 ms</th><th title="合成耗時 ÷ 聲音長度，小於 1 才能即時播放">RTF</th><th>長度 s</th><th title="唸到一半停下來等的總時間">卡頓 ms</th><th title="語音辨識聽寫結果與原文的差異，含辨識本身的錯誤">字錯率</th><th title="聲紋相似度，最高 1；聲音不到 1 秒時不計算">相似度</th><th>自然度</th></tr></thead>
+        <tbody id="results"><tr class="empty"><td colspan="10">合成後會列在這裡</td></tr></tbody>
+      </table>
+    </div>
+    <div class="buttons">
+      <button id="score" disabled>計算字錯率與相似度</button>
+      <button id="save" disabled>下載結果（ZIP）</button>
+    </div>
+  </section>
+  <details>
+    <summary>數值說明</summary>
+    <dl>
+      <dt>首塊</dt><dd>開始合成到第一塊聲音產生。</dd>
+      <dt>出聲</dt><dd>開始合成到喇叭出聲；邊講或邊打字時，從那些字說完、打完開始算。喇叭與藍牙的延遲由瀏覽器估計，不是用儀器量測。</dd>
+      <dt>RTF</dt><dd>合成耗時 ÷ 聲音長度，小於 1 才能即時播放。</dd>
+      <dt>卡頓</dt><dd>唸到一半，因為等字或算不及而中斷的總時間。</dd>
+      <dt>字錯率</dt><dd>用 SenseVoice 聽寫合成的聲音再和原文比較，包含辨識本身的錯誤，只適合用來互相比較。</dd>
+      <dt>相似度</dt><dd>用聲紋模型 CAM++ 比較合成聲音與參考聲音，只看音色，不代表自然度。</dd>
+      <dt>自然度</dt><dd>你自己給的 1～5 分。</dd>
+    </dl>
+  </details>
+  </div>
+</main>
+
+<footer>
+  <progress id="progress" max="1" value="0" hidden aria-label="載入進度"></progress>
+  <p id="status" role="status">正在準備…</p>
+  <div id="bar">
+    <button id="swap" class="icon" aria-label="改用打字">
+      <svg id="keyboard-icon" viewBox="0 0 24 24"><rect x="2.500" y="6" width="19" height="12.500" rx="2"/><path d="M6.500 10h.1M10 10h.1M14 10h.1M17.500 10h.1M8 14.500h8"/></svg>
+      <svg id="microphone-icon" viewBox="0 0 24 24" hidden><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.500 11.500a6.500 6.500 0 0013 0M12 18v3"/></svg>
+    </button>
+    <button id="converse" class="primary"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.500 11.500a6.500 6.500 0 0013 0M12 18v3"/></svg><span id="meter" hidden><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span id="converse-label">開始說話</span></button>
+    <textarea id="words" rows="1" aria-label="要翻譯的文字" hidden></textarea>
+    <button id="send" class="primary" hidden>翻譯</button>
+    <button id="halt" hidden>停止</button>
+  </div>
+</footer>
+<script type="module" src="app.js"></script>
+</body>
+</html>
