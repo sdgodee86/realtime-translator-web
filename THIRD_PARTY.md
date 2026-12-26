@@ -1,6 +1,6 @@
 # 第三方元件
 
-模型檔都放在 `models/`。翻譯用的 [Hy-MT3-1.8B](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF)（騰訊，Apache 2.0）不在這裡，使用時由瀏覽器從 Hugging Face 下載，沒有修改。
+模型檔都放在 `models/`。翻譯用的 [Hy-MT3-1.8B](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF)（騰訊，Apache 2.0）不在這裡，使用時由瀏覽器從 Hugging Face 下載，沒有修改。網址加上 `?model=small` 時改用 [mradermacher 壓縮的版本](https://huggingface.co/mradermacher/Hy-MT3-1.8B-i1-GGUF)，同樣由瀏覽器下載；載入時會更正檔案裡寫錯的結束代號。
 
 | 檔案 | 來源 | 授權 | 修改 |
 | --- | --- | --- | --- |

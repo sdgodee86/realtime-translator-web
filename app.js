@@ -6,7 +6,7 @@ import { ClauseCutter, Converter, RULES, errorRate, languageOf, speaks } from ".
 import { flow, speak } from "./live.js";
 import { wav, zip } from "./zip.js";
 import { Chat } from "./chat.js";
-import { BYTES, Translator, stored } from "./translator.js";
+import { BYTES, SMALL, Translator, stored } from "./translator.js";
 
 const $ = (id) => document.getElementById(id);
 const buttons = { record: "重新錄音", dictate: "用說的", typing: "邊打字邊合成", talking: "邊講邊合成" };
@@ -100,7 +100,7 @@ function paint() {
   $("clear").disabled = Boolean(job) || chat.empty;
   $("direction-note").textContent = { auto: "自動分辨你說的是中文還是英文", zh: "只聽中文，翻成英文", en: "只聽英文，翻成中文" }[direction];
   $("engine").hidden = served;
-  $("engine-note").textContent = !translator ? "在這個瀏覽器裡執行，第一次要下載約 1.35 GB。有獨立顯示卡時每句約 1 秒，否則約 2～5 秒。"
+  $("engine-note").textContent = !translator ? `在這個瀏覽器裡執行，第一次要下載約 ${megabytes(BYTES)}。有獨立顯示卡時每句約 1 秒，否則約 2～5 秒。`
     : translator.gpu ? "正在用顯示卡翻譯。"
     : "正在用處理器翻譯，每句約 2～5 秒。如果電腦有獨立顯示卡，請到 Windows 設定 → 系統 → 顯示器 → 圖形，把這個瀏覽器設為「高效能」，再重新開啟瀏覽器。";
   $("route-note").textContent = $("headphones").checked ? "可以一直說，不必等譯文唸完" : "唸譯文時會暫停收音，唸完再說下一句";
@@ -293,7 +293,8 @@ async function askBrowser(text, language) {
   const controller = new AbortController();
   job?.cancelled.then(() => controller.abort());
   try {
-    return await translator.ask(text, language, controller.signal);
+    const result = await translator.ask(text, language, controller.signal);
+    return SMALL ? shown(result, language) : result;       // 小模型寫的是簡體
   } catch (error) {
     if (!controller.signal.aborted) {        // 模型出錯後不能再用，下次重新啟動
       translator?.close();
