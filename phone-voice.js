@@ -1,7 +1,10 @@
-// iPhone 內建的英文語音。用它唸英文就不必載入英文合成模型，省下手機的記憶體。
+// iPhone 內建的語音。用它唸就不必載入合成模型，省下手機的記憶體。
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export class PhoneVoice {
+  /** language 是 zh 或 en。 */
+  constructor(language) { [this.language, this.usual] = [language, language === "zh" ? "zh-TW" : "en-US"]; }
+
   /** 要在使用者按下按鈕時呼叫，iPhone 之後才准網頁出聲。 */
   static wake() {
     const silence = new SpeechSynthesisUtterance(" ");
@@ -11,9 +14,9 @@ export class PhoneVoice {
 
   /** 唸完才回來；stopped() 為真時立刻安靜。onStart 在真正出聲時呼叫。 */
   async say(text, stopped, onStart) {
-    const speech = new SpeechSynthesisUtterance(text), voices = speechSynthesis.getVoices().filter(({ lang }) => /^en/i.test(lang));
-    speech.lang = "en-US";
-    const voice = voices.find(({ lang, default: usual }) => usual && /^en/i.test(lang)) ?? voices.find(({ lang }) => /US/i.test(lang)) ?? voices[0];
+    const speech = new SpeechSynthesisUtterance(text), voices = speechSynthesis.getVoices().filter(({ lang }) => lang.toLowerCase().startsWith(this.language));
+    speech.lang = this.usual;
+    const voice = voices.find(({ lang, default: usual }) => usual && lang.replace("_", "-") === this.usual) ?? voices.find(({ lang }) => lang.replace("_", "-") === this.usual) ?? voices[0];
     if (voice) speech.voice = voice;
     let started = false, ended = false;
     speech.onstart = () => {

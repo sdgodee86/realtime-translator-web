@@ -88,19 +88,19 @@ async function graphics() {
 }
 
 export class Translator {
-  /** 下載（只需一次）並啟動模型；onProgress(已下載的位元組數)，下載完是 null。 */
+  /** 下載（只需一次）並啟動模型；onProgress(已下載的位元組數)，下載完是 null，並附上是不是用顯示卡。 */
   static async open(signal, onProgress) {
     const file = await download(signal, onProgress);
-    onProgress(null);
     const files = [MODEL.end ? await corrected(file) : file];
     for (const gpu of await graphics() ? [true, false] : [false]) {
       signal.throwIfAborted();
+      onProgress(null, gpu);
       const translator = new Translator();
       translator.gpu = gpu;
       translator.wllama = engine();
       try {
         const cores = navigator.hardwareConcurrency || 4;
-        await translator.wllama.loadModel(files, { n_ctx: 2048, n_parallel: 2, n_threads: gpu ? 2 : Math.max(1, Math.min(6, cores >> 1)), ...(gpu ? {} : { n_gpu_layers: 0 }) });
+        await translator.wllama.loadModel(files, { n_ctx: IPHONE ? 1024 : 2048, n_parallel: 2, ...(IPHONE ? { n_batch: 256, n_ubatch: 128 } : {}), n_threads: gpu ? 2 : Math.max(1, Math.min(6, cores >> 1)), ...(gpu ? {} : { n_gpu_layers: 0 }) });
         await translator.ask("Good morning.", "zh", signal);       // 先各翻一句，正式使用時才不必等它準備
         await translator.ask("早安。", "en", signal);
         return translator;

@@ -22,7 +22,7 @@ let reference = null;           // {pcm, id}；pcm 是 24 kHz
 let encoded = {};               // 各語言的合成模型已收到的參考聲音，或英文內建聲音的名稱
 let cloning = true;             // 能不能用自己的聲音唸英文
 let served = false;             // 翻譯由 start-translator.bat 負責；否則在瀏覽器裡執行
-let stage = "";                 // 正在準備什麼，出錯時告訴使用者
+let stage = "";                 // 正在做什麼，出錯時告訴使用者
 let translator = null;          // 瀏覽器裡的翻譯模型
 let job = null;                 // 進行中的工作 {name, direction, stopped, finish}；direction 是對話的翻譯方向，評估工具沒有
 let paces = {};
@@ -30,6 +30,13 @@ const takes = [];
 let view = "talk", typing = false, direction = "auto";
 let level = 0, muted = false;   // 麥克風音量；正在唸譯文，暫停收音
 const chat = new Chat($("chat"), (message) => run("replay", (mine) => replay(mine, message)));
+
+/** 記下正在做什麼。網頁被手機強制關掉時來不及顯示錯誤，下次開啟才能告訴使用者停在哪裡；空白表示做完了。 */
+function enter(step) {
+  stage = step;
+  if (step) localStorage.setItem("working", step);
+  else localStorage.removeItem("working");
+}
 
 function say(text, bad = false) {
   $("status").textContent = text;
@@ -112,10 +119,11 @@ function paint() {
 /** 執行一件工作；同一時間只有一件。work 傳回結束時要顯示的文字。 */
 async function run(name, work, direction = null) {
   if (job) return;
+  if (direction && !served && !SUPPORTED) return say(TOO_OLD, true);        // 不要先載入其他模型才說不行
   const mine = job = { name, direction, stopped: false, finish: null };
   mine.cancelled = new Promise((resolve) => { mine.cancel = resolve; });
   refresh();
-  stage = "";
+  enter("");
   if ($("voice").value === "phone") PhoneVoice.wake();
   if (direction) say("");
   const timer = direction || name === "replay" ? setInterval(() => animate(mine), 100) : null;
@@ -130,6 +138,7 @@ async function run(name, work, direction = null) {
     if (error.worker) unload();        // 模型出錯後不能再用，下次重新啟動
   }
   clearInterval(timer);
+  enter("");
   $("progress").hidden = true;
   $("preview").textContent = "";
   job = null;
@@ -167,7 +176,7 @@ async function load(mine, worker, label, group, start) {
     worker.close();
     if (worker === ears) ears = null;
   };
-  stage = label;
+  enter(label);
   const total = GROUPS[group].bytes, stored = await cached(group);
   let received = 0;
   $("progress").hidden = false;
@@ -193,13 +202,13 @@ async function needSpeech(mine) {
 }
 
 async function needVoice(mine, language) {
-  const phone = language === "en" && $("voice").value === "phone";
+  const phone = $("voice").value === "phone";
   if (tts[language] && Boolean(tts[language].say) !== phone) {
     tts[language].close();
     delete tts[language];
   }
   if (phone) {
-    tts[language] ??= new PhoneVoice();
+    tts[language] ??= new PhoneVoice(language);
     return;
   }
   if (!tts[language]) {
@@ -261,10 +270,11 @@ async function openTranslator(mine) {
   mine.cancelled.then(() => controller.abort());
   navigator.storage?.persist?.().catch(() => {});       // 請瀏覽器不要為了省空間刪掉模型
   say("準備翻譯模型…");
-  stage = "翻譯模型";
+  enter("下載翻譯模型");
   try {
-    translator = await Promise.race([Translator.open(controller.signal, (bytes) => {
+    translator = await Promise.race([Translator.open(controller.signal, (bytes, gpu) => {
       if (mine.stopped) return;
+      if (bytes === null) enter(`啟動翻譯模型（${gpu ? "顯示卡" : "處理器"}）`);
       $("progress").hidden = bytes === null;
       if (bytes === null) return say("啟動翻譯模型，約需 10～20 秒…");
       $("progress").value = bytes / BYTES;
@@ -288,7 +298,7 @@ const translating = () => mode() !== "";
 const inputLanguage = () => mode() || "zh";                         // 輸入的語言，auto 是自動判斷
 const other = (language) => (language === "zh" ? "en" : "zh");
 const outputLanguages = (input = mode()) => ({ zh: ["en"], auto: ["zh", "en"] })[input] ?? ["zh"];         // 會唸出來的語言
-const builtIn = (language) => language === "en" && $("voice").value !== "mine";      // 用內建的英文聲音
+const builtIn = (language) => $("voice").value === "phone" || (language === "en" && $("voice").value !== "mine");      // 用內建的聲音，不必先錄音
 const canSpeak = (input) => Boolean(reference) || outputLanguages(input).every(builtIn);
 const speaking = { zh: "中文", en: "英文", auto: "中文或英文" };
 const shown = (text, language) => (language === "zh" ? restore.convert(text) : text);
@@ -435,8 +445,8 @@ async function replay(mine, message) {
   const gap = new Float32Array(RATE * 0.2), pcm = join(message.parts.filter((part) => !part.say).flatMap((part, i) => (i ? [gap, part] : [part])));
   chat.passages = [{ message, passage: { startedAt: clock() } }];
   if (pcm.length) await play(mine, pcm);
-  for (const { say: text } of message.parts.filter((part) => part.say)) {
-    if (!mine.stopped) await new PhoneVoice().say(text, () => mine.stopped, () => {});
+  for (const { say: text, language } of message.parts.filter((part) => part.say)) {
+    if (!mine.stopped) await new PhoneVoice(language).say(text, () => mine.stopped, () => {});
   }
 }
 
@@ -611,7 +621,7 @@ async function live(mine, talking) {
       }).catch((error) => { failure = error; }).finally(() => heard.push({ end: true }));
       if (!mine.direction) $("text").value = "";
       say("開啟麥克風…");
-      stage = "開啟麥克風";
+      enter("開啟麥克風");
       // 先開麥克風再開喇叭：藍牙耳機會在開麥克風時切換模式
       source = await microphone(mine, EAR_RATE, (pcm) => {
         heardAt = clock();
@@ -626,6 +636,7 @@ async function live(mine, talking) {
       });
       heardAt = clock();
       player = mine.player = await speaker(mine);
+      enter("對話");
       mine.finish = async () => {
         mine.finish = null;
         refresh();
@@ -758,7 +769,7 @@ async function survey() {
   served = Boolean(answer?.ok);
   cloning = Boolean(encoder?.ok);
   if (IPHONE) {
-    $("voice").prepend(new Option("手機內建的聲音", "phone"));
+    $("voice").prepend(new Option("手機內建的聲音（中文和英文）", "phone"));
     $("voices").prepend(Object.assign(document.createElement("button"), { value: "phone", textContent: "手機內建" }));
     if (localStorage.getItem("voice") === null) $("voice").value = "phone";
   }
@@ -769,6 +780,8 @@ async function survey() {
 
 async function start() {
   if (await isolate()) return;
+  const crashed = localStorage.getItem("working");
+  enter("");
   await survey();
   const most = crossOriginIsolated ? Math.min(8, cores) : 1;
   const usual = cores >= 6 ? 2 : 1;       // 合成和辨識會同時跑，再多反而互相搶 CPU
@@ -792,11 +805,11 @@ async function start() {
   restore = new Converter(table.restore);
   refresh();
   let missing = 0;
-  for (const group of ["speech", ...($("voice").value === "phone" ? [] : ["english"]), "ears"]) if (!await cached(group)) missing += GROUPS[group].bytes;
+  for (const group of [...($("voice").value === "phone" ? [] : ["speech", "english"]), "ears"]) if (!await cached(group)) missing += GROUPS[group].bytes;
   if (!served && !await stored()) missing += BYTES;
   if (!served && !SUPPORTED) return say(TOO_OLD, true);
-  say([reference ? "" : "請先錄一段你的聲音。", missing ? `第一次使用要先${served ? "載入" : "下載"}約 ${missing > 1e9 ? (missing / 1e9).toFixed(1) + " GB" : megabytes(missing)} 的模型，之後就不用。` : "",
-    MOBILE ? "手機上比較慢，說完要等一下才有譯文。" : crossOriginIsolated ? "" : "這個瀏覽器只能用單一執行緒，會比較慢。"].join(""));
+  say([crashed ? `上次在「${crashed}」時，網頁被瀏覽器關掉了，可能是記憶體不足。` : "", canSpeak() ? "" : "請先錄一段你的聲音。", missing ? `第一次使用要先${served ? "載入" : "下載"}約 ${missing > 1e9 ? (missing / 1e9).toFixed(1) + " GB" : megabytes(missing)} 的模型，之後就不用。` : "",
+    MOBILE ? "手機上比較慢，說完要等一下才有譯文。" : crossOriginIsolated ? "" : "這個瀏覽器只能用單一執行緒，會比較慢。"].join(""), Boolean(crashed));
 }
 
 $("record").onclick = () => job ? job.finish?.() : run("record", async (mine) => {
@@ -906,6 +919,7 @@ $("voice").addEventListener("change", paint);
 if (localStorage.getItem("direction") in DIRECTIONS) direction = localStorage.getItem("direction");
 typing = localStorage.getItem("typing") === "true";
 paper(localStorage.getItem("theme") === "dark");
+addEventListener("pagehide", () => enter(""));
 addEventListener("pageshow", ({ persisted }) => { if (persisted && !simplify) location.reload(); });      // 瀏覽器叫回重新整理前、還沒啟動完的畫面
 $("score").onclick = () => run("score", score);
 $("save").onclick = save;

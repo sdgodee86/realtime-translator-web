@@ -88,12 +88,79 @@ export async function read(name, onBytes = () => {}) {
 
 export const readText = async (name, onBytes) => new TextDecoder().decode(await read(name, onBytes));
 
+/**
+ * 把模型檔（protobuf 格式）的權重改標成「在外部檔案的第幾個位元組」，傳回剩下的結構。
+ * 直接載入整個檔案時，權重會先複製兩三份，用掉的記憶體不會還回來；這樣只留一份。
+ */
+function outline(bytes) {
+  const text = new TextEncoder();
+  const number = (value) => {
+    const out = [];
+    for (; value > 127; value = Math.floor(value / 128)) out.push((value % 128) | 128);
+    return [...out, value];
+  };
+  const field = (id, parts) => [Uint8Array.from([...number(id * 8 + 2), ...number(parts.reduce((n, part) => n + part.length, 0))]), ...parts];
+  /** 逐一處理 from 到 to 的欄位；change(編號, 內容起點, 終點) 傳回新的內容，或 undefined 表示照舊。 */
+  const rewrite = (from, to, change) => {
+    const out = [];
+    let at = from;
+    const next = () => {
+      let value = 0, scale = 1, byte;
+      do {
+        byte = bytes[at++];
+        value += (byte & 127) * scale;
+        scale *= 128;
+      } while (byte & 128);
+      return value;
+    };
+    while (at < to) {
+      const begin = at, tag = next(), kind = tag % 8;
+      let changed;
+      if (kind === 0) next();
+      else if (kind === 1) at += 8;
+      else if (kind === 5) at += 4;
+      else if (kind === 2) {
+        const size = next(), start = at;
+        at += size;
+        changed = change(Math.floor(tag / 8), start, at);
+      } else throw new Error("模型檔案的內容不對");
+      out.push(...changed ?? [bytes.subarray(begin, at)]);
+    }
+    if (at !== to) throw new Error("模型檔案的內容不對");
+    return out;
+  };
+  const entry = (key, value) => field(13, [...field(1, [text.encode(key)]), ...field(2, [text.encode(String(value))])]);
+  const tensorAt = (from, to) => {
+    let moved = false;
+    const parts = rewrite(from, to, (id, start, end) => {
+      if (id !== 9 || end - start < 1024) return undefined;          // 9 是權重
+      moved = true;
+      return [...entry("location", "weights"), ...entry("offset", start), ...entry("length", end - start)];
+    });
+    return moved ? [...parts, Uint8Array.of(14 * 8, 1)] : parts;      // 14 是「內容在外部」，要放最後才會蓋過原本的值
+  };
+  const graphAt = (from, to) => rewrite(from, to, (id, start, end) => id === 5 ? field(5, tensorAt(start, end)) : undefined);
+  const parts = rewrite(0, bytes.length, (id, start, end) => id === 7 ? field(7, graphAt(start, end)) : undefined);
+  const all = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    all.set(part, offset);
+    offset += part.length;
+  }
+  return all;
+}
+
 export async function session(name, threads, onBytes) {
   ort.env.wasm.numThreads = threads;
-  return ort.InferenceSession.create(await read(name, onBytes), {
-    executionProviders: ["wasm"], graphOptimizationLevel: "all",
-    extra: { session: { intra_op: { allow_spinning: "0" } } },     // 等待時不要空轉，否則幾個模型會互相搶 CPU
-  });
+  const bytes = await read(name, onBytes);
+  try {
+    return await ort.InferenceSession.create(outline(bytes), {
+      executionProviders: ["wasm"], graphOptimizationLevel: "all", externalData: [{ path: "weights", data: bytes }],
+      extra: { session: { intra_op: { allow_spinning: "0" } } },     // 等待時不要空轉，否則幾個模型會互相搶 CPU
+    });
+  } finally {
+    bytes.buffer.transfer?.(0);        // 立刻還給系統，不等瀏覽器自己整理
+  }
 }
 
 export const tensor = (values, shape) => new ort.Tensor("float32", values, shape);
