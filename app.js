@@ -6,7 +6,7 @@ import { ClauseCutter, Converter, RULES, errorRate, languageOf, speaks } from ".
 import { flow, speak } from "./live.js";
 import { wav, zip } from "./zip.js";
 import { Chat } from "./chat.js";
-import { BYTES, SMALL, Translator, stored } from "./translator.js";
+import { BYTES, MOBILE, SMALL, Translator, stored } from "./translator.js";
 
 const $ = (id) => document.getElementById(id);
 const buttons = { record: "重新錄音", dictate: "用說的", typing: "邊打字邊合成", talking: "邊講邊合成" };
@@ -100,8 +100,9 @@ function paint() {
   $("clear").disabled = Boolean(job) || chat.empty;
   $("direction-note").textContent = { auto: "自動分辨你說的是中文還是英文", zh: "只聽中文，翻成英文", en: "只聽英文，翻成中文" }[direction];
   $("engine").hidden = served;
-  $("engine-note").textContent = !translator ? `在這個瀏覽器裡執行，第一次要下載約 ${megabytes(BYTES)}。有獨立顯示卡時每句約 1 秒，否則約 2～5 秒。`
+  $("engine-note").textContent = !translator ? `在這個瀏覽器裡執行，第一次要下載約 ${megabytes(BYTES)}。${MOBILE ? "手機上每句約 6～12 秒。" : "有獨立顯示卡時每句約 1 秒，否則約 2～5 秒。"}`
     : translator.gpu ? "正在用顯示卡翻譯。"
+    : MOBILE ? "正在用處理器翻譯，每句約 6～12 秒。"
     : "正在用處理器翻譯，每句約 2～5 秒。如果電腦有獨立顯示卡，請到 Windows 設定 → 系統 → 顯示器 → 圖形，把這個瀏覽器設為「高效能」，再重新開啟瀏覽器。";
   $("route-note").textContent = $("headphones").checked ? "可以一直說，不必等譯文唸完" : "唸譯文時會暫停收音，唸完再說下一句";
 }
@@ -770,8 +771,7 @@ async function start() {
   for (const group of ["speech", "english", "ears"]) if (!await cached(group)) missing += GROUPS[group].bytes;
   if (!served && !await stored()) missing += BYTES;
   say([reference ? "" : "請先錄一段你的聲音。", missing ? `第一次使用要先${served ? "載入" : "下載"}約 ${missing > 1e9 ? (missing / 1e9).toFixed(1) + " GB" : megabytes(missing)} 的模型，之後就不用。` : "",
-    !served && navigator.userAgentData?.mobile ? "手機的記憶體可能不夠，建議用電腦。" : "",
-    crossOriginIsolated ? "" : "這個瀏覽器只能用單一執行緒，會比較慢。"].join(""));
+    MOBILE ? "手機上比較慢，說完要等一下才有譯文。" : crossOriginIsolated ? "" : "這個瀏覽器只能用單一執行緒，會比較慢。"].join(""));
 }
 
 $("record").onclick = () => job ? job.finish?.() : run("record", async (mine) => {
