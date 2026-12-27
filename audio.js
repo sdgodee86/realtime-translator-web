@@ -64,6 +64,7 @@ export class Player {
   written = 0;
   endsAt = 0;             // 已寫入的聲音預計播完的時間
   held = [];              // 這段還沒開始播的聲音
+  saying = false;         // 手機內建的語音正在唸
   passage = { startedAt: 0, stall: 0 };
 
   /** 從送出到真正出聲的延遲（毫秒），由瀏覽器估計；剛開始播放時偶爾會回報離譜的數值，所以限制上限。 */
@@ -109,6 +110,20 @@ export class Player {
     this.node.port.postMessage(pcm);
     this.written += pcm.length;
     this.endsAt += (pcm.length / RATE) * 1000;
+  }
+
+  /** 前面的聲音播完後，用手機內建的語音唸一句。 */
+  async say(voice, text, stopped, onPassage) {
+    this.flush();
+    while (!stopped() && clock() < this.endsAt + this.latency) await wait(20);
+    if (stopped()) return false;
+    const passage = this.begin();
+    onPassage?.(passage);
+    this.saying = true;          // 這段時間不要收音
+    const spoken = await voice.say(text, stopped, () => { passage.startedAt = clock(); });
+    this.saying = false;
+    passage.endsAt = this.endsAt = clock();
+    return spoken;
   }
 
   /** 播完剩下的聲音後關閉；stopped() 為真時立刻安靜。 */

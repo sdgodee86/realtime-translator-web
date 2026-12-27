@@ -1,6 +1,7 @@
 // 在瀏覽器裡執行的翻譯模型（騰訊 Hy-MT3 1.8B，用 wllama 執行）。提示詞和 start_translator.py 相同。
 // 用 start-translator.bat 開啟網頁時不會用到這個檔案，翻譯由那個程式負責。
 import { Wllama, LoggerWithoutDebug } from "./vendor/wllama.min.js";
+import { IPHONE } from "./onnx.js";
 
 const MODELS = {
   standard: { bytes: 1_348_432_160, chinese: "繁体中文",
@@ -9,7 +10,7 @@ const MODELS = {
   small: { bytes: 871_855_936, chinese: "中文", end: 120020,
     url: "https://huggingface.co/mradermacher/Hy-MT3-1.8B-i1-GGUF/resolve/cd6e3cb93f4c2d90bcc474d1f2fd95ec2d52c2af/Hy-MT3-1.8B.i1-Q3_K_S.gguf" },
 };
-export const MOBILE = navigator.userAgentData?.mobile ?? /Android|iPhone/.test(navigator.userAgent);
+export const MOBILE = IPHONE || (navigator.userAgentData?.mobile ?? /Android/.test(navigator.userAgent));
 const asked = new URLSearchParams(location.search).get("model");
 export const SMALL = asked === "small" || (MOBILE && asked !== "standard");
 const MODEL = MODELS[SMALL ? "small" : "standard"];
@@ -23,6 +24,10 @@ const engine = () => {
   return wllama;
 };
 const CACHE = "translator-model-1";       // 有些手機瀏覽器（例如華為）不准網頁存檔案，模型改放這裡
+
+/** 瀏覽器能不能執行翻譯程式（要有 relaxed SIMD 指令；iPhone 是 iOS 27.3 起才有）。 */
+export const SUPPORTED = WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 15, 1, 13, 0, 65, 1, 253, 15, 65, 2, 253, 15, 253, 128, 2, 11]));
+export const TOO_OLD = `這個瀏覽器太舊，不能翻譯，請更新${IPHONE ? "到 iOS 27.3 以上" : "瀏覽器"}`;
 
 /** 模型是否已經下載完。 */
 export async function stored() {

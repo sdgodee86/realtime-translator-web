@@ -5,6 +5,13 @@ export { ort };
 ort.env.wasm.wasmPaths = new URL("./vendor/", import.meta.url).href;
 ort.env.logLevel = "error";
 
+// ONNX Runtime 每個模型都預訂 4 GB，實際只用幾百 MB；iPhone 會因此拒絕，所以把上限改成 1 GB
+const { Memory } = WebAssembly, LIMIT = 16384;
+WebAssembly.Memory = function (options) { return new Memory(options.maximum > LIMIT ? { ...options, maximum: LIMIT } : options); };
+WebAssembly.Memory.prototype = Memory.prototype;
+
+export const IPHONE = /iPhone|iPad/.test(globalThis.navigator?.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+
 const CACHE = "pocket-models-1";     // 模型檔有變更時改這個名稱
 const at = (name) => new URL(`./models/${name}`, import.meta.url).href;
 
@@ -40,18 +47,19 @@ export async function tidy() {
 /** 讀取檔案，每收到一塊就呼叫 onBytes(位元組數)。 */
 export async function read(name, onBytes = () => {}) {
   const cache = await globalThis.caches?.open(CACHE);
-  const chunks = [];
+  const blobs = [];      // 內容由瀏覽器保管，最後才放進記憶體，不會同時有兩份
   for (const part of PARTS[name] ?? [name]) {
     const url = at(part), hit = await cache?.match(url);
     if (hit) {
-      const bytes = new Uint8Array(await hit.arrayBuffer());
-      chunks.push(bytes);
-      onBytes(bytes.length);
+      const blob = await hit.blob();
+      blobs.push(blob);
+      onBytes(blob.size);
       continue;
     }
     const response = await fetch(url);
     if (!response.ok) throw new Error(`下載 ${part} 失敗（${response.status}）`);
-    const reader = response.body.getReader(), received = [];
+    const reader = response.body.getReader();
+    let received = [];
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -59,14 +67,21 @@ export async function read(name, onBytes = () => {}) {
       onBytes(value.length);
     }
     // 空間不足等原因存不進去時仍可使用，只是下次要重新下載
-    await cache?.put(url, new Response(new Blob(received))).catch(() => {});
-    chunks.push(...received);
+    const blob = new Blob(received);
+    received = null;
+    await cache?.put(url, new Response(blob)).catch(() => {});
+    blobs.push(blob);
   }
-  const all = new Uint8Array(chunks.reduce((n, chunk) => n + chunk.length, 0));
+  const all = new Uint8Array(blobs.reduce((n, blob) => n + blob.size, 0));
   let offset = 0;
-  for (const chunk of chunks) {
-    all.set(chunk, offset);
-    offset += chunk.length;
+  for (const blob of blobs) {
+    const reader = blob.stream().getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      all.set(value, offset);
+      offset += value.length;
+    }
   }
   return all;
 }

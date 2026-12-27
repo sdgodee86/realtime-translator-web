@@ -7,8 +7,9 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** 整段文字已經有了：切成模型一次能唸的長度，依序合成並接著播。input 是 [{text, language}]，tts[language] 是各語言的合成模型。 */
 export async function speak({ tts, player, input, stopped, onPassage }) {
-  const start = clock(), passage = player.begin(), audio = [], missed = [];
-  onPassage?.(passage);
+  const start = clock(), missed = [], said = [];
+  let passage = null;
+  const audio = [];
   let first = 0, busy = 0;
   const pieces = input.flatMap(({ text: part, language }) => {
     const rules = text.RULES[language];
@@ -16,6 +17,12 @@ export async function speak({ tts, player, input, stopped, onPassage }) {
   });
   for (const [piece, language] of pieces) {
     if (stopped()) break;
+    if (tts[language].say) {
+      if (await player.say(tts[language], piece, stopped, onPassage)) said.push({ language, say: piece });
+      else if (!stopped()) missed.push(piece);
+      continue;
+    }
+    if (!passage) onPassage?.(passage = player.begin());
     const begin = clock(), before = audio.length;
     const trimmer = new SilenceTrimmer(RATE, (pcm) => {
       audio.push(pcm);
@@ -32,9 +39,9 @@ export async function speak({ tts, player, input, stopped, onPassage }) {
     else player.write(new Float32Array(RATE * (/[。！？.?!]$/.test(piece) ? 0.3 : 0.12)));
   }
   player.flush();
-  passage.endsAt = player.endsAt;
+  if (passage) passage.endsAt = player.endsAt;
   const pcm = join(audio);
-  return { missed, take: pcm.length ? { pcm, passage, start, first: first - start, busy, speed: 1 } : null };
+  return { missed, said, take: pcm.length ? { pcm, passage, start, first: first - start, busy, speed: 1 } : null };
 }
 
 /**
@@ -83,6 +90,13 @@ export async function flow({ tts, player, pace, clauses, typing, whole = false, 
     const early = current ? left > 1.4 * planned + 0.15 && !release : count < (pace.quick ? 2 : 3) && !release;
     if (!complete && (!fresh || early)) {
       await sleep(15);
+      continue;
+    }
+    if (tts[language].say) {       // 手機內建的語音，一次唸一段
+      if (await player.say(tts[language], part, stopped, (passage) => onPassage?.(passage, message))) onTake({ message, said: { language, say: part } });
+      else if (!stopped()) missed.push(part);
+      pending = rest;
+      heardAt = clock();
       continue;
     }
     const isNew = !current;

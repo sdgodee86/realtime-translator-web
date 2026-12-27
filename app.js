@@ -1,12 +1,13 @@
 // 介面與流程。模型都在 Worker 裡執行。
-import { GROUPS, Remote, cached, clock, readText, tidy, withoutEnglishCloning } from "./onnx.js";
+import { GROUPS, IPHONE, Remote, cached, clock, readText, tidy, withoutEnglishCloning } from "./onnx.js";
 import { EAR_RATE, Pace, RATE, join, rms, trimReference, voicedSeconds } from "./sound.js";
 import { Player, decodeFile, openMicrophone, resample } from "./audio.js";
 import { ClauseCutter, Converter, RULES, errorRate, languageOf, speaks } from "./text.js";
 import { flow, speak } from "./live.js";
 import { wav, zip } from "./zip.js";
 import { Chat } from "./chat.js";
-import { BYTES, MOBILE, SMALL, Translator, stored } from "./translator.js";
+import { PhoneVoice } from "./phone-voice.js";
+import { BYTES, MOBILE, SMALL, SUPPORTED, TOO_OLD, Translator, stored } from "./translator.js";
 
 const $ = (id) => document.getElementById(id);
 const buttons = { record: "重新錄音", dictate: "用說的", typing: "邊打字邊合成", talking: "邊講邊合成" };
@@ -21,6 +22,7 @@ let reference = null;           // {pcm, id}；pcm 是 24 kHz
 let encoded = {};               // 各語言的合成模型已收到的參考聲音，或英文內建聲音的名稱
 let cloning = true;             // 能不能用自己的聲音唸英文
 let served = false;             // 翻譯由 start-translator.bat 負責；否則在瀏覽器裡執行
+let stage = "";                 // 正在準備什麼，出錯時告訴使用者
 let translator = null;          // 瀏覽器裡的翻譯模型
 let job = null;                 // 進行中的工作 {name, direction, stopped, finish}；direction 是對話的翻譯方向，評估工具沒有
 let paces = {};
@@ -113,6 +115,8 @@ async function run(name, work, direction = null) {
   const mine = job = { name, direction, stopped: false, finish: null };
   mine.cancelled = new Promise((resolve) => { mine.cancel = resolve; });
   refresh();
+  stage = "";
+  if ($("voice").value === "phone") PhoneVoice.wake();
   if (direction) say("");
   const timer = direction || name === "replay" ? setInterval(() => animate(mine), 100) : null;
   try {
@@ -151,7 +155,7 @@ async function unlessStopped(mine, opening, dispose) {
 function explain(error) {
   if (error.name === "NotAllowedError") return "瀏覽器沒有麥克風權限，請在網址列旁允許後再試";
   if (error.name === "NotFoundError" || error.name === "OverconstrainedError") return "找不到麥克風";
-  if (/memory|allocation/i.test(error.message)) return "記憶體不足，請關閉其他分頁再試";
+  if (/memory|allocation/i.test(error.message)) return `記憶體不足，停在${stage || "準備"}（${error.message.slice(0, 120)}）`;
   return "發生錯誤：" + error.message;
 }
 
@@ -163,6 +167,7 @@ async function load(mine, worker, label, group, start) {
     worker.close();
     if (worker === ears) ears = null;
   };
+  stage = label;
   const total = GROUPS[group].bytes, stored = await cached(group);
   let received = 0;
   $("progress").hidden = false;
@@ -188,6 +193,15 @@ async function needSpeech(mine) {
 }
 
 async function needVoice(mine, language) {
+  const phone = language === "en" && $("voice").value === "phone";
+  if (tts[language] && Boolean(tts[language].say) !== phone) {
+    tts[language].close();
+    delete tts[language];
+  }
+  if (phone) {
+    tts[language] ??= new PhoneVoice();
+    return;
+  }
   if (!tts[language]) {
     const worker = new Remote("./tts-worker.js");
     try {
@@ -242,10 +256,12 @@ async function needTranslator(mine) {
 
 async function openTranslator(mine) {
   if (translator || mine.stopped) return;
+  if (!SUPPORTED) throw new Error(TOO_OLD);
   const controller = new AbortController();
   mine.cancelled.then(() => controller.abort());
   navigator.storage?.persist?.().catch(() => {});       // 請瀏覽器不要為了省空間刪掉模型
   say("準備翻譯模型…");
+  stage = "翻譯模型";
   try {
     translator = await Promise.race([Translator.open(controller.signal, (bytes) => {
       if (mine.stopped) return;
@@ -416,10 +432,12 @@ async function play(mine, pcm) {
 
 /** 重播對話中的一句。 */
 async function replay(mine, message) {
-  const gap = new Float32Array(RATE * 0.2), pcm = join(message.parts.flatMap((part, i) => (i ? [gap, part] : [part])));
-  const now = clock();
-  chat.passages = [{ message, passage: { startedAt: now } }];
-  await play(mine, pcm);
+  const gap = new Float32Array(RATE * 0.2), pcm = join(message.parts.filter((part) => !part.say).flatMap((part, i) => (i ? [gap, part] : [part])));
+  chat.passages = [{ message, passage: { startedAt: clock() } }];
+  if (pcm.length) await play(mine, pcm);
+  for (const { say: text } of message.parts.filter((part) => part.say)) {
+    if (!mine.stopped) await new PhoneVoice().say(text, () => mine.stopped, () => {});
+  }
 }
 
 // ---- 合成 ----
@@ -470,7 +488,7 @@ function show(take) {
   $("results").append(row);
 }
 
-const missedNote = (missed) => (missed.length ? `，模型唸不出：${restore.convert(missed.join("、"))}` : "");
+const missedNote = (missed) => (missed.length ? `，沒有唸出來：${restore.convert(missed.join("、"))}` : "");
 
 async function synthesize(mine) {
   let input = $("text").value, parts = [{ text: simplify.convert(input), language: "zh" }];
@@ -493,11 +511,11 @@ async function synthesize(mine) {
   say("合成中…");
   const player = await speaker(mine);
   try {
-    const { take, missed } = await speak({ tts, player, input: parts, stopped: () => mine.stopped });
+    const { take, said, missed } = await speak({ tts, player, input: parts, stopped: () => mine.stopped });
     await player.finish(() => mine.stopped);
     if (mine.stopped) return null;
     if (take) keep({ ...take, text: input.trim(), language: parts.length > 1 ? "auto" : parts[0].language }, "整段", player.latency);
-    return take ? "完成" + missedNote(missed) : "模型沒有唸出聲音，請換一段文字或參考聲音";
+    return take || said.length ? "完成" + missedNote(missed) : "模型沒有唸出聲音，請換一段文字或參考聲音";
   } finally {
     if (!player.closed) await player.finish(() => true);
   }
@@ -507,17 +525,17 @@ async function synthesize(mine) {
 async function converseTyped(mine, input) {
   const queue = byLanguage(simplify.convert(input)).flatMap(({ text, language }) =>
     new ClauseCutter(language).add(text.replaceAll("\n", language === "zh" ? "。" : ". "), true).map((sentence) => ({ text: sentence, language, message: converse(sentence, language) })));
-  await needSpeech(mine);
-  if (!mine.stopped) await needTranslator(mine);
-  if (mine.stopped) return;
-  say("");
-  const player = mine.player = await speaker(mine), stopped = () => mine.stopped, lost = [];
+  const player = mine.player = await speaker(mine), stopped = () => mine.stopped, lost = [];      // 先開喇叭：iPhone 只准在剛按下按鈕時開
   try {
+    await needSpeech(mine);
+    if (!mine.stopped) await needTranslator(mine);
+    if (mine.stopped) return;
+    say("");
     for (const { text, language, message } of queue) {
       if (mine.stopped) return;
       const part = await translate(text, language, message);
-      const { take, missed } = await speak({ tts, player, input: [part], stopped, onPassage: (passage) => chat.passages.push({ message, passage }) });
-      if (take) message.parts.push(take.pcm);
+      const { take, said, missed } = await speak({ tts, player, input: [part], stopped, onPassage: (passage) => chat.passages.push({ message, passage }) });
+      message.parts.push(...(take ? [take.pcm] : []), ...said);
       lost.push(...missed);
     }
     await player.finish(stopped);
@@ -593,10 +611,11 @@ async function live(mine, talking) {
       }).catch((error) => { failure = error; }).finally(() => heard.push({ end: true }));
       if (!mine.direction) $("text").value = "";
       say("開啟麥克風…");
+      stage = "開啟麥克風";
       // 先開麥克風再開喇叭：藍牙耳機會在開麥克風時切換模式
       source = await microphone(mine, EAR_RATE, (pcm) => {
         heardAt = clock();
-        const mute = !follow && player?.endsAt && clock() < player.endsAt + player.latency + 300;
+        const mute = !follow && player?.endsAt && (player.saying || clock() < player.endsAt + player.latency + 300);
         if (mute) pcm = new Float32Array(pcm.length);       // 避免把喇叭的聲音當成你說的話
         level = rms(pcm);
         if (mute !== quiet && mine.finish) {
@@ -639,7 +658,7 @@ async function live(mine, talking) {
     try {
       ({ missed } = await flow({ tts, player, pace: own, clauses, typing: !talking, whole: interpreting, language: outputLanguages()[0], stopped,
         onPassage: (passage, message) => { if (message) chat.passages.push({ message, passage }); },
-        onTake: (take) => { if (take.message) take.message.parts.push(take.pcm); else waiting.push(take); } }));
+        onTake: (take) => { if (take.message) take.message.parts.push(take.said ?? take.pcm); else if (!take.said) waiting.push(take); } }));
     } finally {
       clearInterval(timer);
     }
@@ -738,6 +757,11 @@ async function survey() {
     fetch("models/en.encoder.onnx", { method: "HEAD" }).catch(() => null)]);
   served = Boolean(answer?.ok);
   cloning = Boolean(encoder?.ok);
+  if (IPHONE) {
+    $("voice").prepend(new Option("手機內建的聲音", "phone"));
+    $("voices").prepend(Object.assign(document.createElement("button"), { value: "phone", textContent: "手機內建" }));
+    if (localStorage.getItem("voice") === null) $("voice").value = "phone";
+  }
   if (cloning) return;
   withoutEnglishCloning();
   for (const item of document.querySelectorAll('#voice [value="mine"], #voices [value="mine"]')) item.remove();
@@ -768,8 +792,9 @@ async function start() {
   restore = new Converter(table.restore);
   refresh();
   let missing = 0;
-  for (const group of ["speech", "english", "ears"]) if (!await cached(group)) missing += GROUPS[group].bytes;
+  for (const group of ["speech", ...($("voice").value === "phone" ? [] : ["english"]), "ears"]) if (!await cached(group)) missing += GROUPS[group].bytes;
   if (!served && !await stored()) missing += BYTES;
+  if (!served && !SUPPORTED) return say(TOO_OLD, true);
   say([reference ? "" : "請先錄一段你的聲音。", missing ? `第一次使用要先${served ? "載入" : "下載"}約 ${missing > 1e9 ? (missing / 1e9).toFixed(1) + " GB" : megabytes(missing)} 的模型，之後就不用。` : "",
     MOBILE ? "手機上比較慢，說完要等一下才有譯文。" : crossOriginIsolated ? "" : "這個瀏覽器只能用單一執行緒，會比較慢。"].join(""));
 }
