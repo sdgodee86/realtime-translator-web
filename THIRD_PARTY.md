@@ -12,6 +12,7 @@
 | `homophones.tsv`、`tools/pinyin.tsv` | 拼音取自 [ICU](https://github.com/unicode-org/icu) 的 Han-Latin 轉換（Android 內建） | [Unicode License](https://www.unicode.org/license.txt) | 以 `tools/build_homophones.py` 整理成同音字表 |
 | `en.*`（不含 `en.voice.*`） | [Pocket TTS 英文版，不含聲音模仿](https://huggingface.co/kyutai/pocket-tts-without-voice-cloning)（Kyutai） | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | 線性層量化為 int8 並轉成 ONNX |
 | `en.voice.*` | 同上的內建聲音 anna、vera、charles、michael，錄音來自 [VCTK](https://datashare.ed.ac.uk/handle/10283/3443) | CC BY 4.0 | 只取用到的部分，改存 float16 |
+| `ja.*` | [Pocket TTS 日文版](https://huggingface.co/takuma104/pocket-tts-ja-cc)（takuma104，以 [Kyutai Pocket TTS](https://huggingface.co/kyutai/pocket-tts) 微調） | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | 線性層量化為 int8 並轉成 ONNX，拆成四個部分；內嵌向量改存 float16 |
 | `vendor/wllama*` | [wllama](https://github.com/ngxson/wllama) 4.1.0，內含 [llama.cpp](https://github.com/ggml-org/llama.cpp) | MIT，見 `vendor/wllama.LICENSE` | 無 |
 | `vendor/ort*` | [ONNX Runtime Web](https://github.com/microsoft/onnxruntime) 1.31.1 | MIT | 無 |
 

@@ -34,6 +34,30 @@ h1 { font-size: 18px; font-weight: 600; margin: 0; }
 #summary { min-height: 26px; padding: 0 12px; border: 0; background: none; color: var(--dim); font-size: 14px; }
 .view { flex: 1; min-height: 0; overflow-y: auto; }
 
+/* 選語言 */
+:lang(ja) { font-family: "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", "Noto Sans CJK JP", system-ui, sans-serif; }
+#languages { flex: none; display: flex; align-items: center; gap: 6px; padding: 8px max(10px, 50% - 400px); background: var(--panel); border-bottom: 1px solid var(--line); }
+#languages > :not(.icon) { flex: 1; min-width: 0; min-height: 52px; display: flex; align-items: center; justify-content: space-between; padding: 5px 12px; text-align: left; opacity: 1; }
+#languages small { display: block; font-size: 12px; line-height: 16px; color: var(--dim); }
+#languages b { display: block; font-size: 17px; line-height: 22px; font-weight: 600; }
+#languages svg { width: 18px; height: 18px; color: var(--dim); }
+#languages .icon svg { width: 24px; height: 24px; color: inherit; }
+#top:has(+ #languages:not([hidden])) { border-bottom: 0; }
+#picker { width: 100%; max-width: 480px; margin: auto auto 0; padding: 18px 0 max(14px, env(safe-area-inset-bottom)); border: 0; border-radius: 14px 14px 0 0; background: var(--panel); color: var(--text); }
+#picker::backdrop { background: rgb(0 0 0 / .45); }
+#picker h2, #picker p { padding: 0 18px; }
+#choices { margin: 12px 0 14px; border-bottom: 1px solid var(--line); }
+#choices button { width: 100%; min-height: 64px; display: flex; align-items: center; gap: 12px; padding: 10px 18px; border: 0; border-top: 1px solid var(--line); border-radius: 0; text-align: left; }
+#choices button > span:nth-child(2) { flex: 1; }
+#choices b { display: block; font-weight: 600; }
+#choices small { color: var(--dim); font-size: 13.5px; }
+#choices svg { color: var(--accent); }
+#picker-close { display: block; width: calc(100% - 36px); margin: 0 18px; min-height: 48px; font-weight: 600; }
+#written { display: flex; align-items: center; gap: 8px; padding-top: 8px; color: var(--dim); font-size: 15px; }
+#written button { font-size: 15px; }
+#written button[aria-pressed="true"] { border-color: var(--go); box-shadow: inset 0 0 0 1px var(--go); font-weight: 600; }
+@media (min-width: 680px) { #picker { margin: auto; border-radius: 14px; } }
+
 /* 對話 */
 #talk { overflow: hidden; display: grid; }
 #talk > * { grid-area: 1 / 1; }
@@ -43,18 +67,18 @@ h1 { font-size: 18px; font-weight: 600; margin: 0; }
 #welcome button { margin-top: 12px; min-width: 130px; }
 .time { align-self: center; color: var(--dim); font-size: 13px; }
 .row { display: flex; align-items: flex-start; gap: 10px; padding-right: 50px; }
-.row.en { flex-direction: row-reverse; padding: 0 0 0 50px; }
+.row.right { flex-direction: row-reverse; padding: 0 0 0 50px; }
 .who { width: 40px; height: 40px; border-radius: 6px; display: grid; place-items: center; flex: none; background: #3d6fb4; color: #fff; font-weight: 600; font-size: 16px; }
-.en .who { background: #2c3e35; }
+.right .who { background: #2c3e35; }
 .bubble, .bubble:disabled { position: relative; min-width: 0; max-width: 520px; text-align: left; padding: 10px 13px; border: 0; border-radius: 7px; background: var(--left); color: var(--text); opacity: 1; overflow-wrap: anywhere; user-select: text; }
-.en .bubble { background: var(--right); color: var(--right-text); }
+.right .bubble { background: var(--right); color: var(--right-text); }
 .bubble::before { content: ""; position: absolute; top: 14px; left: -5px; width: 11px; height: 11px; background: inherit; transform: rotate(45deg); }
-.en .bubble::before { left: auto; right: -5px; }
+.right .bubble::before { left: auto; right: -5px; }
 .main { display: block; font-size: 18px; }
 .draft .main { opacity: .7; }
 .trans { display: block; margin-top: 8px; padding-top: 8px; border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent); }
 .foot { display: flex; align-items: center; gap: 6px; min-height: 20px; margin-top: 6px; font-size: 13px; color: var(--dim); }
-.en .foot { color: var(--right-dim); }
+.right .foot { color: var(--right-dim); }
 .foot svg { width: 16px; height: 16px; stroke-width: 2; }
 .dots i { display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; background: currentColor; }
 .dots i, .playing path { animation: blink 1s steps(8) infinite; }      /* 分格播放，少佔用處理器 */

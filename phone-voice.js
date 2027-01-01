@@ -2,8 +2,8 @@
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export class PhoneVoice {
-  /** language 是 zh 或 en。 */
-  constructor(language) { [this.language, this.usual] = [language, language === "zh" ? "zh-TW" : "en-US"]; }
+  /** language 是 zh、en 或 ja。 */
+  constructor(language) { [this.language, this.usual] = [language, { zh: "zh-TW", en: "en-US", ja: "ja-JP" }[language]]; }
 
   /** 要在使用者按下按鈕時呼叫，iPhone 之後才准網頁出聲。 */
   static wake() {

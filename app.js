@@ -5,13 +5,14 @@ import { Player, decodeFile, openMicrophone, resample } from "./audio.js";
 import { ClauseCutter, Converter, RULES, errorRate, languageOf, speaks } from "./text.js";
 import { flow, speak } from "./live.js";
 import { wav, zip } from "./zip.js";
-import { Chat } from "./chat.js";
+import { Chat, NAMES } from "./chat.js";
 import { PhoneVoice } from "./phone-voice.js";
 import { BYTES, MOBILE, SMALL, SUPPORTED, TOO_OLD, Translator, stored } from "./translator.js";
 
 const $ = (id) => document.getElementById(id);
 const buttons = { record: "重新錄音", dictate: "用說的", typing: "邊打字邊合成", talking: "邊講邊合成" };
 const megabytes = (bytes) => `${Math.round(bytes / 1e6)} MB`;
+const amount = (bytes) => (bytes > 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : megabytes(bytes));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const cores = navigator.hardwareConcurrency || 4;
 
@@ -27,7 +28,10 @@ let translator = null;          // 瀏覽器裡的翻譯模型
 let job = null;                 // 進行中的工作 {name, direction, stopped, finish}；direction 是對話的翻譯方向，評估工具沒有
 let paces = {};
 const takes = [];
-let view = "talk", typing = false, direction = "auto";
+let view = "talk", typing = false;
+let pair = ["zh", "en"];        // 對話的兩種語言：我說的（左邊）、對方說的（右邊）
+let direction = "auto";         // 對話只聽其中一種語言時，是那種語言
+let written = "auto";           // 打的字是哪種語言
 let level = 0, muted = false;   // 麥克風音量；正在唸譯文，暫停收音
 const chat = new Chat($("chat"), (message) => run("replay", (mine) => replay(mine, message)));
 
@@ -63,24 +67,32 @@ function refresh() {
   paint();
 }
 
-const DIRECTIONS = { auto: "中英互譯", zh: "中翻英", en: "英翻中" };
-
 /** 對話、下方的按鈕，以及設定裡選了哪一項。 */
 function paint() {
-  const ready = Boolean(simplify), able = canSpeak(direction), listening = job?.name === "converse" && job.finish;
+  const ready = Boolean(simplify), able = canSpeak(direction, pair), listening = job?.name === "converse" && job.finish;
   for (const id of ["talk", "settings", "lab"]) $(id).hidden = id !== view;
   $("title").textContent = { talk: "即時翻譯", settings: "設定", lab: "語音合成評估" }[view];
   document.title = $("title").textContent;
-  $("summary").textContent = `${DIRECTIONS[direction]}，${$("headphones").checked ? "用耳機" : "用喇叭"}`;
-  $("summary").hidden = $("gear").hidden = $("bar").hidden = view !== "talk";
+  const [left, right] = pair.map((language) => NAMES[language].name), from = NAMES[direction]?.name, to = from && NAMES[other(direction, pair)].name;
+  $("summary").textContent = (from ? `只聽${from}，` : "") + ($("headphones").checked ? "用耳機" : "用喇叭");
+  $("summary").hidden = $("gear").hidden = $("bar").hidden = $("languages").hidden = view !== "talk";
+  for (const [i, id] of ["left", "right"].entries()) {
+    $(id).querySelector("b").textContent = NAMES[pair[i]].own;
+    $(id).querySelector("b").lang = NAMES[pair[i]].tag;
+  }
+  for (const id of ["left", "right", "exchange"]) $(id).disabled = !ready || Boolean(job);
   $("back").hidden = view === "talk";
 
   $("chat").hidden = chat.empty;
   $("welcome").hidden = !chat.empty;
-  const [title, text] = !ready ? ["正在準備", ""] : !able ? ["先錄一段你的聲音", `說 5～10 秒就好，${cloning ? "" : "中文"}譯文會用你的聲音唸出來。`]
-    : [{ auto: "說中文或英文都可以", zh: "說中文，翻成英文", en: "說英文，翻成中文" }[direction], "按下面的按鈕開始說話。" + (direction === "auto" ? "\n中文在左邊，英文在右邊。" : "")];
+  const [title, text] = !ready ? ["正在準備", ""] : !able ? ["先錄一段你的聲音", `說 5～10 秒就好，${cloning || !pair.includes("en") ? "" : NAMES[other("en", pair)].name}譯文會用你的聲音唸出來。`]
+    : [from ? `說${from}，翻成${to}` : `說${left}或${right}都可以`, "按下面的按鈕開始說話。" + (from ? "" : `\n${left}在左邊，${right}在右邊。`)];
+  const invited = ready && able && direction !== pair[0] && pair[1] !== "zh";
   $("welcome-title").textContent = title;
   $("welcome-text").textContent = text;
+  $("invite").hidden = !invited;
+  $("invite").textContent = NAMES[pair[1]].invite;
+  $("invite").lang = NAMES[pair[1]].tag;
   $("go-record").hidden = !ready || able;
 
   $("swap").hidden = Boolean(listening);
@@ -95,19 +107,22 @@ function paint() {
   $("converse-label").textContent = listening ? "說完了" : "開始說話";
   $("meter").hidden = !listening;
   $("words").hidden = !typing || Boolean(listening);
-  $("words").placeholder = `輸入${speaking[direction]}`;
+  $("words").placeholder = `輸入${speaking(direction, pair)}`;
+  $("written").hidden = $("words").hidden || !ambiguous();
   $("send").hidden = $("words").hidden || Boolean(job);
   $("send").disabled = !ready || !able || !speaks($("words").value);
   $("halt").hidden = !job;
 
   const press = (id, value) => { for (const button of $(id).children) button.setAttribute("aria-pressed", button.value === value); };
+  pair.forEach((language, i) => Object.assign($("direction").children[i + 1], { value: language, textContent: `只聽${NAMES[language].name}` }));
   press("direction", direction);
+  press("written", written);
   press("route", $("headphones").checked ? "headphones" : "speaker");
   press("voices", $("voice").value);
   press("theme", document.documentElement.classList.contains("dark") ? "dark" : "light");
-  for (const button of document.querySelectorAll("#direction button, #route button, #voices button")) button.disabled = !ready || Boolean(job);
+  for (const button of document.querySelectorAll("#direction button, #route button, #voices button, #written button")) button.disabled = !ready || Boolean(job);
   $("clear").disabled = Boolean(job) || chat.empty;
-  $("direction-note").textContent = { auto: "自動分辨你說的是中文還是英文", zh: "只聽中文，翻成英文", en: "只聽英文，翻成中文" }[direction];
+  $("direction-note").textContent = from ? `只聽${from}，翻成${to}` : `自動分辨是${left}還是${right}`;
   $("engine").hidden = served;
   $("engine-note").textContent = !translator ? `在這個瀏覽器裡執行，第一次要下載約 ${megabytes(BYTES)}。${MOBILE ? "手機上每句約 6～12 秒。" : "有獨立顯示卡時每句約 1 秒，否則約 2～5 秒。"}`
     : translator.gpu ? "正在用顯示卡翻譯。"
@@ -125,7 +140,10 @@ async function run(name, work, direction = null) {
   refresh();
   enter("");
   if ($("voice").value === "phone") PhoneVoice.wake();
-  if (direction) say("");
+  if (direction) {
+    say("");
+    chat.latest();
+  }
   const timer = direction || name === "replay" ? setInterval(() => animate(mine), 100) : null;
   try {
     const message = await work(mine);
@@ -189,6 +207,7 @@ async function load(mine, worker, label, group, start) {
   $("progress").hidden = true;
 }
 
+const SPEECH = { zh: "speech", en: "english", ja: "japanese" };      // 各語言的合成模型在 GROUPS 的名稱
 const threads = () => Number($("threads").value);
 
 async function needSpeech(mine) {
@@ -214,7 +233,7 @@ async function needVoice(mine, language) {
   if (!tts[language]) {
     const worker = new Remote("./tts-worker.js");
     try {
-      await load(mine, worker, language === "en" ? "英文合成模型" : "合成模型", language === "en" ? "english" : "speech",
+      await load(mine, worker, { zh: "中文合成模型", en: "英文合成模型", ja: "日文合成模型" }[language], SPEECH[language],
         (onBytes) => worker.call("init", { threads: threads(), language, cloning: language !== "en" || cloning }, onBytes));
     } catch (error) {
       worker.close();
@@ -296,11 +315,14 @@ function unload() {       // 執行緒數改變時重新載入
 const mode = () => job?.direction ?? $("mode").value;
 const translating = () => mode() !== "";
 const inputLanguage = () => mode() || "zh";                         // 輸入的語言，auto 是自動判斷
-const other = (language) => (language === "zh" ? "en" : "zh");
-const outputLanguages = (input = mode()) => ({ zh: ["en"], auto: ["zh", "en"] })[input] ?? ["zh"];         // 會唸出來的語言
+const LAB = ["zh", "en"];                                          // 評估工具只有中文和英文
+const languages = () => (job?.direction ? pair : LAB);             // 進行中的工作用哪兩種語言
+const other = (language, both = languages()) => (language === both[0] ? both[1] : both[0]);
+const outputLanguages = (input = mode(), both = languages()) => (!input ? ["zh"] : input === "auto" ? both : [other(input, both)]);      // 會唸出來的語言
 const builtIn = (language) => $("voice").value === "phone" || (language === "en" && $("voice").value !== "mine");      // 用內建的聲音，不必先錄音
-const canSpeak = (input) => Boolean(reference) || outputLanguages(input).every(builtIn);
-const speaking = { zh: "中文", en: "英文", auto: "中文或英文" };
+const canSpeak = (input, both) => Boolean(reference) || outputLanguages(input, both).every(builtIn);
+const speaking = (input, both = languages()) => NAMES[input]?.name ?? both.map((language) => NAMES[language].name).join("或");
+const ambiguous = () => direction === "auto" && !pair.includes("en");       // 中文和日文都有漢字，像「入口」這樣的詞分不出來
 const shown = (text, language) => (language === "zh" ? restore.convert(text) : text);
 
 /** 從 from 翻成另一種語言，並把譯文顯示在 message（對話中的一句）或評估工具裡；傳回 {text, language}。text 給合成模型唸，中文是簡體。 */
@@ -339,14 +361,14 @@ async function askServer(text, language) {
   return result;
 }
 
-const guess = (text) => (inputLanguage() === "auto" ? languageOf(text) : inputLanguage());
+const guess = (text) => (inputLanguage() === "auto" ? languageOf(text, undefined, languages()) : inputLanguage());
 
 /** 把整段文字依語言分段，相連的同語言句子放在一起。 */
 function byLanguage(text) {
   if (inputLanguage() !== "auto") return [{ text, language: inputLanguage() }];
   const parts = [];
   for (const [sentence] of text.matchAll(/.+?(?:[。！？!?]+|\.(?=\s|$)|\n|$)\s*/gs)) {
-    const language = languageOf(sentence, parts.at(-1)?.language), last = parts.at(-1);
+    const language = languageOf(sentence, parts.at(-1)?.language, languages()), last = parts.at(-1);
     if (last?.language === language) last.text += sentence;
     else parts.push({ text: sentence, language });
   }
@@ -355,7 +377,7 @@ function byLanguage(text) {
 
 /** 把陸續聽到或打出的文字切成子句、依序翻譯，再交給 clauses 唸出來。 */
 function interpreter(mine, clauses, onError) {
-  const cutter = new ClauseCutter(inputLanguage());
+  const cutter = new ClauseCutter(inputLanguage(), languages());
   let chain = Promise.resolve();
   const send = (text, from, rest) => {
     const message = mine.direction ? converse(text, from) : null;
@@ -380,7 +402,7 @@ function interpreter(mine, clauses, onError) {
 
 /** 在對話裡加入一句原文。 */
 function converse(text, from) {
-  const message = chat.add(shown(text, from), from);
+  const message = chat.add(shown(text, from), from, other(from), from === pair[1]);
   paint();
   return message;
 }
@@ -532,9 +554,12 @@ async function synthesize(mine) {
 }
 
 /** 對話裡打的字：一句一個泡泡，依序翻譯並唸出來。 */
-async function converseTyped(mine, input) {
-  const queue = byLanguage(simplify.convert(input)).flatMap(({ text, language }) =>
-    new ClauseCutter(language).add(text.replaceAll("\n", language === "zh" ? "。" : ". "), true).map((sentence) => ({ text: sentence, language, message: converse(sentence, language) })));
+async function converseTyped(mine, input, chosen) {
+  const parts = chosen === "auto" ? byLanguage(input) : [{ text: input, language: chosen }];
+  const queue = parts.flatMap(({ text, language }) => {
+    const plain = language === "zh" ? simplify.convert(text) : text;        // 日文的漢字不能轉成簡體
+    return new ClauseCutter(language).add(plain.replaceAll("\n", language === "en" ? ". " : "。"), true).map((sentence) => ({ text: sentence, language, message: converse(sentence, language) }));
+  });
   const player = mine.player = await speaker(mine), stopped = () => mine.stopped, lost = [];      // 先開喇叭：iPhone 只准在剛按下按鈕時開
   try {
     await needSpeech(mine);
@@ -603,12 +628,12 @@ async function live(mine, talking) {
   };
   try {
     if (talking) {
-      listening = ears.call("listen", { pause: Number($("pause").value), instant: follow, language: inputLanguage(), digits: interpreting }, (part) => {
+      listening = ears.call("listen", { pause: Number($("pause").value), instant: follow, language: inputLanguage(), pair: languages(), digits: interpreting }, (part) => {
         if (mine.direction) {
           if (part.preview === "") chat.hearing("");
           else if (part.draft !== undefined && part.draft !== null) {
             const text = heard.waiting + part.draft;
-            chat.hearing(speaks(text) ? shown(text, part.language) : "", part.language);
+            chat.hearing(speaks(text) ? shown(text, part.language) : "", part.language, part.language === pair[1]);
             if (!$("welcome").hidden) paint();
           }
         } else if (part.preview !== undefined) $("preview").textContent = restore.convert(part.preview);
@@ -630,7 +655,7 @@ async function live(mine, talking) {
         level = rms(pcm);
         if (mute !== quiet && mine.finish) {
           quiet = muted = Boolean(mute);
-          say(mute ? "正在唸譯文，請等唸完再說" : mine.direction ? "請說話，每說完一句就翻譯" : interpreting ? `請說${speaking[inputLanguage()]}，${follow ? "每說完一句就翻譯" : "停頓後就會翻譯並唸出來"}` : follow ? "請說話，會跟著你唸" : "請說話，停頓後就會唸出來");
+          say(mute ? "正在唸譯文，請等唸完再說" : mine.direction ? "請說話，每說完一句就翻譯" : interpreting ? `請說${speaking(inputLanguage())}，${follow ? "每說完一句就翻譯" : "停頓後就會翻譯並唸出來"}` : follow ? "請說話，會跟著你唸" : "請說話，停頓後就會唸出來");
         }
         ears.tell("sound", { pcm, at: clock() });
       });
@@ -769,13 +794,20 @@ async function survey() {
   served = Boolean(answer?.ok);
   cloning = Boolean(encoder?.ok);
   if (IPHONE) {
-    $("voice").prepend(new Option("手機內建的聲音（中文和英文）", "phone"));
+    $("voice").prepend(new Option("手機內建的聲音", "phone"));
     $("voices").prepend(Object.assign(document.createElement("button"), { value: "phone", textContent: "手機內建" }));
     if (localStorage.getItem("voice") === null) $("voice").value = "phone";
   }
   if (cloning) return;
   withoutEnglishCloning();
   for (const item of document.querySelectorAll('#voice [value="mine"], #voices [value="mine"]')) item.remove();
+}
+
+/** 目前選的語言還有多少模型沒下載（位元組）。 */
+async function undownloaded() {
+  let missing = 0;
+  for (const group of [...($("voice").value === "phone" ? [] : outputLanguages(direction, pair).map((language) => SPEECH[language])), "ears"]) if (!await cached(group)) missing += GROUPS[group].bytes;
+  return missing + (served || await stored() ? 0 : BYTES);
 }
 
 async function start() {
@@ -793,7 +825,7 @@ async function start() {
   const showMode = () => {
     $("translated").hidden = !translating();
     $("voice-row").hidden = !outputLanguages().includes("en");
-    $("text").placeholder = translating() ? `輸入${speaking[inputLanguage()]}` : "";
+    $("text").placeholder = translating() ? `輸入${speaking(inputLanguage())}` : "";
   };
   $("mode").addEventListener("change", showMode);
   showMode();
@@ -804,11 +836,9 @@ async function start() {
   simplify = new Converter(table.simplify);
   restore = new Converter(table.restore);
   refresh();
-  let missing = 0;
-  for (const group of [...($("voice").value === "phone" ? [] : ["speech", "english"]), "ears"]) if (!await cached(group)) missing += GROUPS[group].bytes;
-  if (!served && !await stored()) missing += BYTES;
   if (!served && !SUPPORTED) return say(TOO_OLD, true);
-  say([crashed ? `上次在「${crashed}」時，網頁被瀏覽器關掉了，可能是記憶體不足。` : "", canSpeak() ? "" : "請先錄一段你的聲音。", missing ? `第一次使用要先${served ? "載入" : "下載"}約 ${missing > 1e9 ? (missing / 1e9).toFixed(1) + " GB" : megabytes(missing)} 的模型，之後就不用。` : "",
+  const missing = await undownloaded();
+  say([crashed ? `上次在「${crashed}」時，網頁被瀏覽器關掉了，可能是記憶體不足。` : "", canSpeak(direction, pair) ? "" : "請先錄一段你的聲音。", missing ? `第一次使用要先${served ? "載入" : "下載"}約 ${amount(missing)} 的模型，之後就不用。` : "",
     MOBILE ? "手機上比較慢，說完要等一下才有譯文。" : crossOriginIsolated ? "" : "這個瀏覽器只能用單一執行緒，會比較慢。"].join(""), Boolean(crashed));
 }
 
@@ -885,9 +915,9 @@ $("words").onkeydown = (event) => {
   if (!$("send").hidden && !$("send").disabled) $("send").click();
 };
 $("send").onclick = () => {
-  const input = $("words").value;
+  const input = $("words").value, chosen = ambiguous() ? written : direction;
   $("words").value = "";
-  run("typed", (mine) => converseTyped(mine, input), direction);
+  run("typed", (mine) => converseTyped(mine, input, chosen), direction);
   $("words").focus();
 };
 $("clear").onclick = () => {
@@ -895,6 +925,47 @@ $("clear").onclick = () => {
   chat.clear();
   paint();
 };
+
+/** 換成這兩種語言；對話保留。 */
+async function setPair(next) {
+  if (job || next.join() === pair.join()) return;
+  const swapped = next.includes(pair[0]) && next.includes(pair[1]);
+  pair = next;
+  localStorage.setItem("pair", pair);
+  if (!pair.includes(direction)) localStorage.setItem("direction", direction = "auto");
+  written = "auto";
+  if (!chat.empty && !swapped) chat.note(`改成${NAMES[pair[0]].name}和${NAMES[pair[1]].name}`);
+  refresh();
+  if (swapped) return;
+  const missing = await undownloaded();
+  if (!job) say(missing ? `第一次使用要先下載約 ${amount(missing)} 的模型，之後就不用。` : "");
+}
+
+/** 選一邊的語言。選到另一邊正在用的語言時，左右對調。 */
+function pick(side) {
+  const mine = pair[side], theirs = pair[1 - side];
+  $("picker-title").textContent = side ? "對方說哪種語言" : "我說哪種語言";
+  $("picker-side").textContent = side ? "出現在右邊" : "出現在左邊";
+  $("choices").replaceChildren(...Object.entries(NAMES).map(([language, { name, own, face, tag }]) => {
+    const button = document.createElement("button"), on = language === mine;
+    button.innerHTML = `<span class="who" aria-hidden="true">${face}</span><span><b lang="${tag}">${own}</b><small></small></span>${on ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.500l4.500 4.500L19 7.500"/></svg>' : ""}`;
+    const voice = $("voice").value === "phone" ? "用手機內建的聲音唸" : builtIn(language) ? "用內建的聲音唸" : "用你的聲音唸";
+    button.querySelector("small").textContent = language === theirs ? `${side ? "我" : "對方"}正在用，選它會左右對調` : language === "zh" ? voice : `${name}，${voice}`;
+    button.setAttribute("aria-pressed", on);
+    button.onclick = () => {
+      $("picker").close();
+      setPair(language === theirs ? [pair[1], pair[0]] : side ? [pair[0], language] : [language, pair[1]]);
+    };
+    return button;
+  }));
+  $("picker").showModal();
+}
+$("left").onclick = () => pick(0);
+$("right").onclick = () => pick(1);
+$("exchange").onclick = () => setPair([pair[1], pair[0]]);
+$("picker-close").onclick = () => $("picker").close();
+$("picker").onclick = ({ target }) => { if (target === $("picker")) $("picker").close(); };      // 點旁邊的暗處
+
 const choose = (id, action) => {
   $(id).onclick = ({ target }) => {
     if (!target.value) return;
@@ -907,6 +978,7 @@ const change = (id, key, value) => {
   $(id).dispatchEvent(new Event("change"));
 };
 const paper = (dark) => document.documentElement.classList.toggle("dark", dark);
+choose("written", (value) => { written = value; });
 choose("direction", (value) => localStorage.setItem("direction", direction = value));
 choose("route", (value) => change("headphones", "checked", value === "headphones"));
 choose("voices", (value) => change("voice", "value", value));
@@ -916,7 +988,9 @@ choose("theme", (value) => {
 });
 $("headphones").addEventListener("change", paint);
 $("voice").addEventListener("change", paint);
-if (localStorage.getItem("direction") in DIRECTIONS) direction = localStorage.getItem("direction");
+const saved = localStorage.getItem("pair")?.split(",") ?? [];
+if (saved.length === 2 && saved[0] !== saved[1] && saved.every((language) => language in NAMES)) pair = saved;
+if (pair.includes(localStorage.getItem("direction"))) direction = localStorage.getItem("direction");
 typing = localStorage.getItem("typing") === "true";
 paper(localStorage.getItem("theme") === "dark");
 addEventListener("pagehide", () => enter(""));

@@ -5,12 +5,12 @@ const HALF = ",.!?;:()", FULL = "，。！？；：（）";
 export const speaks = (text) => /[\p{L}\p{N}]/u.test(text);
 export const trimMarks = (text) => text.replace(/[^\p{L}\p{N}]+$/u, "");
 export const clean = (text) => text.replace(/^[，。！？、；：,.!?;:\s]+/, "");
-const words = (text) => text.match(/[\u3400-\u9fff]|[A-Za-z0-9]+(?:'[A-Za-z]+)*/g) ?? [];
-/** 中文以字、英文以詞計算。 */
+const words = (text) => text.match(/[\u3400-\u9fff\u3041-\u3096\u30a1-\u30fa]|[A-Za-z0-9]+(?:'[A-Za-z]+)*/g) ?? [];
+/** 中文和日文以字、英文以詞計算。 */
 export const count = (text) => words(text).length;
-/** 唸多久的估計，以中文字為單位；英文一個詞算 1.5 個字。 */
+/** 唸多久的估計，以中文字為單位；英文一個詞算 1.5 個字，日文假名算半個字。 */
 export const weight = (text) =>
-  (text.match(/[\u3400-\u9fff]/g)?.length ?? 0) + 1.5 * (text.match(/[A-Za-z0-9']+/g)?.length ?? 0);
+  (text.match(/[\u3400-\u9fff]/g)?.length ?? 0) + 0.5 * (text.match(/[\u3041-\u3096\u30a1-\u30fa]/g)?.length ?? 0) + 1.5 * (text.match(/[A-Za-z0-9']+/g)?.length ?? 0);
 
 /** 以 OpenCC 字典轉換繁簡；詞優先，其次單字。 */
 export class Converter {
@@ -212,6 +212,27 @@ function splitEnglish(text) {
   return pieces;
 }
 
+// ---- 日文 ----
+
+/** 日文合成前的整理：漢字和整數模型會自己唸，只處理符號。 */
+export function readableJapanese(text) {
+  return text.trim().replace(/\s*[\r\n]+\s*/g, "。")
+    .replace(/[！-～]/g, (mark) => String.fromCharCode(mark.charCodeAt(0) - 0xfee0))      // 全形英數與符號
+    .replace(/(?<=\d),(?=\d{3}(?!\d))/g, "")
+    .replace(/(\d{1,2}):(\d{2})(?!\d)/g, (_, hour, minute) => hour + "時" + (minute === "00" ? "" : Number(minute) + "分"))
+    .replace(/[¥￥]\s?(\d+)/g, "$1円").replace(/\$\s?(\d+(?:\.\d+)?)/g, "$1ドル")
+    .replace(/(?<=\d)\.(?=\d)/g, "点")          // 直接寫 3.5 會漏唸小數點
+    .replace(/(?<=\d)\s?%/g, "パーセント").replace(/(?<=\d)\s?[~〜](?=\d)/g, "から")
+    .replace(/…+|\.{2,}/g, "。").replace(/[~〜―‐]/g, "ー")
+    .replace(/[「」『』（）()【】[\]［］〈〉《》“”"‘’'♪*#_]/g, "")
+    .replace(/[,;!?]/g, (mark) => ({ ",": "、", ";": "、", "!": "！", "?": "？" })[mark]).replace(/\.(?=\s|$)/g, "。")
+    .replace(/(?<=[^\x00-\x7f])\s+|\s+(?=[^\x00-\x7f])/g, "")
+    .replace(/([。、])[。、]+/g, "$1").replace(/^[^\p{L}\p{N}]+/u, "");
+}
+
+/** 日文模型用的是半形標點。 */
+export const marksJapanese = (text) => text.replace(/[。、！？]/g, (mark) => ({ "。": ".", "、": ",", "！": "!", "？": "?" })[mark]);
+
 /** 各語言合成前的文字規則。 */
 export const RULES = {
   zh: {
@@ -229,20 +250,32 @@ export const RULES = {
       return bare && !/[.?!]$/.test(bare) ? bare + "." : bare;
     },
   },
+  ja: {
+    readable: readableJapanese, split: (text) => split(text, 45), join: (before, text) => before + readableJapanese(text),
+    nextPassage(text) {
+      const [first = text] = split(text, 45);
+      return { text: first, complete: true, rest: text.slice(text.indexOf(first) + first.length) };
+    },
+    close(text) { return RULES.zh.close(text); },
+  },
 };
 
-/** 文字是中文還是英文；只有數字等看不出來時傳回 unknown。 */
-export function languageOf(text, unknown = "zh") {
+const KANA = /[\u3041-\u3096\u30a1-\u30fa]/g;
+
+/** 文字是 pair 這兩種語言的哪一種；看不出來時傳回 unknown。中文和日文都有漢字，沒有假名時分不出來（例如「入口」）。 */
+export function languageOf(text, unknown, pair = ["zh", "en"]) {
+  const asian = pair.find((language) => language !== "en"), kana = text.match(KANA)?.length ?? 0;
+  if (!pair.includes("en")) return kana ? "ja" : unknown ?? "zh";
   const han = text.match(/\p{Script=Han}/gu)?.length ?? 0, latin = text.match(/\p{Script=Latin}+/gu)?.length ?? 0;
-  return han + latin ? (han >= latin ? "zh" : "en") : unknown;
+  return han + kana + latin ? (han + kana >= latin ? asian : "en") : unknown ?? asian;
 }
 
 /** 把陸續到來的文字切成可以單獨翻譯的子句。譯文唸出去就收不回來，所以整個子句說完才送出。 */
 export class ClauseCutter {
   rest = "";
 
-  /** language 是 zh、en，或 auto（依內容判斷）。 */
-  constructor(language = "en") { this.language = language; }
+  /** language 是 zh、en、ja，或 auto（依內容判斷是 pair 中的哪一種）。 */
+  constructor(language = "en", pair = undefined) { Object.assign(this, { language, pair }); }
 
   /** 加入新的文字；done 表示這句說完了，剩下的也要送出。 */
   add(text, done = false) {
@@ -261,14 +294,18 @@ export class ClauseCutter {
 
   end() {
     const { rest } = this;
-    const language = this.language === "auto" ? languageOf(rest) : this.language;
-    if (language === "zh") {
-      for (const match of rest.matchAll(/(?:[。！？；!?;])+|[，：]|[,:](?!\d)/g)) {
+    const language = this.language === "auto" ? languageOf(rest, undefined, this.pair) : this.language;
+    if (language !== "en") {
+      const japanese = language === "ja" || rest.search(KANA) >= 0;       // 日文同樣的意思字數較多，逗號是「、」
+      // 日文連著說時，辨識結果常沒有句號，所以「です、ます」等句尾後面接漢字或片假名時也切開
+      const polite = japanese ? [...rest.matchAll(/(?:です|でした|ます|ました|ません|ましょう|ください)(?=[\u30a1-\u30fa\u4e00-\u9fff])/g)]
+        .map((match) => match.index + match[0].length).find((end) => count(rest.slice(0, end)) >= 8) ?? Infinity : Infinity;
+      for (const match of rest.matchAll(japanese ? /(?:[。！？；!?;])+|[，：、]|[,:](?!\d)/g : /(?:[。！？；!?;])+|[，：]|[,:](?!\d)/g)) {
         const end = match.index + match[0].length;
-        if (/[，：,:]/.test(match[0]) && count(rest.slice(0, match.index)) < 25) continue;     // 整句一起翻才通順，很長時才在逗號切開
-        return end;
+        if (/[，：、,:]/.test(match[0]) && count(rest.slice(0, match.index)) < (japanese ? 35 : 25)) continue;     // 整句一起翻才通順，很長時才在逗號切開
+        return Math.min(end, polite);
       }
-      return count(rest) >= 40 ? rest.length : 0;
+      return polite < Infinity ? polite : count(rest) >= (japanese ? 70 : 40) ? rest.length : 0;
     }
     for (const match of rest.matchAll(/[.?!]+["')]*(?=\s|$)|[,;:]+(?=\s)/g)) {
       const end = match.index + match[0].length, before = rest.slice(0, match.index);

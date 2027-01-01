@@ -5,9 +5,9 @@ let model, config, first;
 let states = [];      // 每格之後的狀態；不會再退回的會清掉
 
 serve({
-  async init({ threads, settings }, send) {
+  async init({ threads, settings, file }, send) {
     config = settings;
-    model = await session("decoder.onnx", threads, send);
+    model = await session(file, threads, send);
     first = { past: zeros(config.decoder_past) };
     config.states.forEach((shape, i) => { first[`state${i}`] = zeros(shape); });
   },

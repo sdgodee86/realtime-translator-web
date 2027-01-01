@@ -1,8 +1,8 @@
-// Pocket TTS 中文版與英文版（架構相同，英文版另有內建聲音）。文字可以邊來邊唸：每次把「目前為止的整段文字」和「已經唸出的聲音」一起交給模型往下生成，
+// Pocket TTS 中文版、英文版與日文版（架構相同，英文版另有內建聲音）。文字可以邊來邊唸：每次把「目前為止的整段文字」和「已經唸出的聲音」一起交給模型往下生成，
 // 所以沒有接縫；最後一兩個字先不播，等後面的字到了再決定怎麼唸。做法和電腦版的 flow_worker.py 相同。
 import { read, readText, session, tensor, zeros, serve, Remote } from "./onnx.js";
-import { repeatReference } from "./sound.js";
-import { Tokenizer, weight, trimMarks } from "./text.js";
+import { repeatReference, shortenPauses } from "./sound.js";
+import { Tokenizer, marksJapanese, weight, trimMarks } from "./text.js";
 import { join, rms } from "./sound.js";
 
 const WIDTH = 1024, LATENT = 32;
@@ -11,7 +11,7 @@ const SAFE = 6;         // 生成途中最後幾格先不播（和扣住的字�
 const HOLD = 1.5;       // 還有後續時，最後幾個字先不播
 
 let main, flow, encoder, decoder, table, bos, config, tokenizer;
-let english = false, voices = {};
+let english = false, japanese = false, voices = {};
 let voice = null, reading = null, halted = 0;
 
 function half(value) {                     // float16 → float32
@@ -28,6 +28,7 @@ function gaussian() {
 function prompts(text) {
   const capital = text[0].toUpperCase() + text.slice(1), bare = trimMarks(capital);
   if (english) return Array(3).fill(/[.?!]$/.test(capital) ? capital : bare + ".");      // 換亂數再試
+  if (japanese) return Array(3).fill(/[。！？]$/.test(capital) ? capital : bare + "。");
   return [/[。！？]$/.test(capital) ? capital : bare + "。", bare, bare + "，"];
 }
 
@@ -41,7 +42,8 @@ class Reading {
 
   /** 從已決定的聲音往下生成。每生成一格就呼叫 check(模型是否認為唸完)，傳回 true 時停止。 */
   async generate(text, longest, check, retried = false) {
-    const fresh = !this.steps.length, tokens = tokenizer.encode(text);
+    const fresh = !this.steps.length, tokens = tokenizer.encode(japanese ? marksJapanese(text) : text);
+    if (japanese) longest = Math.trunc((tokens.length / 3 + 2) * 12.5);
     const embedded = new Float32Array((tokens.length + 1 + this.steps.length) * WIDTH);
     tokens.forEach((token, i) => {
       for (let k = 0; k < WIDTH; k++) embedded[i * WIDTH + k] = half(table[token * WIDTH + k]);
@@ -60,13 +62,13 @@ class Reading {
       this.steps.push(embedding.data);
       this.audio.push(pcm);
       this.levels.push(rms(pcm));
-      if (fresh && !retried && this.steps.length === (english ? 16 : 8) && Math.max(...this.levels) < 0.01) {
+      if (fresh && !retried && this.steps.length === (english || japanese ? 16 : 8) && Math.max(...this.levels) < 0.01) {
         this.keep(0);   // 有時會先產生一兩秒靜音才開口，換亂數重來比等它快；英文版開頭本來就有半秒多的靜音
         return this.generate(text, longest, check, true);
       }
       if (eos.data[0] > 0) this.endAt ??= this.steps.length;
-      // 英文版會準確判斷唸完了，再多留三格尾音；中文版常判斷錯，要另外看有沒有聲音
-      if (check(english ? this.steps.length >= this.endAt + 3 : eos.data[0] > 0)) return;
+      // 英文版和日文版會準確判斷唸完了，再多留幾格尾音；中文版常判斷錯，要另外看有沒有聲音
+      if (check(english || japanese ? this.steps.length >= this.endAt + (english ? 3 : 5) : eos.data[0] > 0)) return;
     }
   }
 
@@ -83,12 +85,13 @@ class Reading {
 
   /** 是否已經唸完。careful：這次的結尾會直接播出，太早停會少唸後半句，所以標點的停頓等久一點。 */
   finished(text, ended, careful) {
-    if (english && ended) return true;
+    if ((english || japanese) && ended) return true;
     const range = this.voiced();
     if (!range) return false;
     const seconds = this.length, total = weight(text);
-    if (seconds > 0.45 * total + 0.5) return true;        // 太長了，是在多唸別的內容
+    if (seconds > (japanese ? 0.9 : 0.45) * total + 0.5) return true;        // 太長了，是在多唸別的內容
     const quiet = this.levels.length - range[1];
+    if (japanese) return quiet >= 25;        // 偶爾不知道自己唸完了；句中可能停將近兩秒，所以等久一點
     const patience = /[，。！？；：、,.?!;:].*[\p{L}\p{N}]/u.test(text) || total > 14 ? (careful ? 12 : 6) : 4;   // 句中有標點或句子長時，中間的停頓較長
     return (ended && quiet >= 1) || (quiet >= patience && seconds >= 0.13 * total);
   }
@@ -142,21 +145,22 @@ class Reading {
 serve({
   async init({ threads, language = "zh", cloning = true }, send) {
     english = language === "en";
-    const at = (name) => (english ? "en." : "") + name;
+    japanese = language === "ja";
+    const at = (name) => (language === "zh" ? "" : language + ".") + name;
     config = JSON.parse(await readText(at("config.json"), send));
     decoder = new Remote("./decoder-worker.js");
-    const decoding = decoder.call("init", { threads: Math.min(2, threads), settings: config }, send);
+    const decoding = decoder.call("init", { threads: Math.min(2, threads), settings: config, file: japanese ? at("decoder.onnx") : "decoder.onnx" }, send);      // 中文和英文共用
     main = await session(at("main.onnx"), threads, send);
     flow = await session(at("flow.onnx"), threads, send);
     if (cloning) encoder = await session(at("encoder.onnx"), threads, send);
     for (const name of Object.keys(config.voices ?? {})) voices[name] = new Uint16Array((await read(`en.voice.${name}.f16`, send)).buffer);
     table = new Uint16Array((await read(at("embedding.f16"), send)).buffer);
     bos = new Float32Array((await read(at("bos.f32"), send)).buffer);
-    tokenizer = new Tokenizer(await readText(at("vocab.tsv"), send), english ? "" : await readText("homophones.tsv"));
+    tokenizer = new Tokenizer(await readText(at("vocab.tsv"), send), language === "zh" ? await readText("homophones.tsv") : "");
     await decoding;
   },
   async reference({ pcm: once }) {
-    const pcm = repeatReference(once, config.sample_rate);
+    const pcm = repeatReference(japanese ? shortenPauses(once, config.sample_rate) : once, config.sample_rate);
     const padded = new Float32Array(Math.ceil(pcm.length / config.frame) * config.frame);
     padded.set(pcm);
     const { embeddings } = await encoder.run({ audio: tensor(padded, [1, 1, padded.length]) });

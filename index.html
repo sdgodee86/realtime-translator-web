@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://huggingface.co https://*.hf.co; img-src 'self' data:; media-src 'self' blob:">
-<meta name="description" content="中英即時翻譯（PocketTTS）：聽你說話、翻譯，再用你的聲音唸出來">
+<meta name="description" content="中英日即時翻譯（PocketTTS）：聽你說話、翻譯，再用你的聲音唸出來">
 <title>即時翻譯</title>
 <link rel="icon" href="icon.svg">
 <link rel="stylesheet" href="style.css">
@@ -15,16 +15,21 @@
   <div><h1 id="title">即時翻譯</h1><button id="summary" title="更改"></button></div>
   <button id="gear" class="icon" aria-label="設定"><svg viewBox="0 0 24 24"><path d="M4 7h9.400M18.600 7H20M4 17h1.400M10.600 17H20"/><circle cx="16" cy="7" r="2.600"/><circle cx="8" cy="17" r="2.600"/></svg></button>
 </header>
+<div id="languages" role="group" aria-label="翻譯的兩種語言">
+  <button id="left" aria-haspopup="dialog"><span><small>我說</small><b></b></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+  <button id="exchange" class="icon" aria-label="左右對調" title="左右對調"><svg viewBox="0 0 24 24"><path d="M7 8h12M15.500 4.500L19 8l-3.500 3.500M17 16H5M8.500 12.500L5 16l3.500 3.500"/></svg></button>
+  <button id="right" aria-haspopup="dialog"><span><small>對方說</small><b></b></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+</div>
 
 <main id="talk" class="view">
   <div id="chat" aria-live="polite"></div>
-  <div id="welcome"><b id="welcome-title"></b><span id="welcome-text"></span><button id="go-record" class="primary" hidden>去錄音</button></div>
+  <div id="welcome"><b id="welcome-title"></b><span id="welcome-text"></span><span id="invite"></span><button id="go-record" class="primary" hidden>去錄音</button></div>
 </main>
 
 <main id="settings" class="view" hidden>
   <div class="column">
     <section><h2>翻譯方向</h2><p id="direction-note" class="caption"></p>
-      <div id="direction" class="segments" role="group" aria-label="翻譯方向"><button value="auto">中英互譯</button><button value="zh">中翻英</button><button value="en">英翻中</button></div></section>
+      <div id="direction" class="segments" role="group" aria-label="翻譯方向"><button value="auto">雙向</button><button></button><button></button></div></section>
     <section><h2>聲音從哪裡出來</h2><p id="route-note" class="caption"></p>
       <div id="route" class="segments" role="group" aria-label="聲音從哪裡出來"><button value="speaker">喇叭</button><button value="headphones">耳機</button></div></section>
     <section><h2>你的聲音</h2>
@@ -38,7 +43,7 @@
         <input type="file" id="file" accept="audio/*" hidden>
       </div>
       <p class="caption">錄音只存在這個瀏覽器裡，下次打開不用重錄。</p></section>
-    <section><h2>唸英文的聲音</h2><p class="caption">中文一律用你的聲音唸</p>
+    <section><h2>唸英文的聲音</h2><p class="caption">中文和日文用你的聲音唸</p>
       <div id="voices" class="chips" role="group" aria-label="唸英文的聲音"><button value="mine">我的</button><button value="anna">Anna</button><button value="vera">Vera</button><button value="charles">Charles</button><button value="michael">Michael</button></div></section>
     <section id="engine" hidden><h2>翻譯模型</h2><p id="engine-note" class="caption"></p></section>
     <section><h2>麥克風與喇叭</h2>
@@ -106,6 +111,7 @@
 <footer>
   <progress id="progress" max="1" value="0" hidden aria-label="載入進度"></progress>
   <p id="status" role="status">正在準備…</p>
+  <div id="written" role="group" aria-label="這句是哪種語言" hidden><span>這句是</span><button value="auto">自動</button><button value="zh">中文</button><button value="ja">日文</button></div>
   <div id="bar">
     <button id="swap" class="icon" aria-label="改用打字">
       <svg id="keyboard-icon" viewBox="0 0 24 24"><rect x="2.500" y="6" width="19" height="12.500" rx="2"/><path d="M6.500 10h.1M10 10h.1M14 10h.1M17.500 10h.1M8 14.500h8"/></svg>
@@ -117,6 +123,11 @@
     <button id="halt" hidden>停止</button>
   </div>
 </footer>
+<dialog id="picker" aria-labelledby="picker-title">
+  <h2 id="picker-title"></h2><p id="picker-side" class="caption"></p>
+  <div id="choices"></div>
+  <button id="picker-close">取消</button>
+</dialog>
 <script type="module" src="app.js"></script>
 </body>
 </html>

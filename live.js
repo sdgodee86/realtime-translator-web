@@ -1,6 +1,6 @@
 // 合成流程：整段文字合成，以及文字陸續到來時的連續唸。
 import { clock } from "./onnx.js";
-import { RATE, SilenceTrimmer, Stretcher, join } from "./sound.js";
+import { RATE, SilenceTrimmer, Stretcher, join, longestPause } from "./sound.js";
 import * as text from "./text.js";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -22,12 +22,15 @@ export async function speak({ tts, player, input, stopped, onPassage }) {
       else if (!stopped()) missed.push(piece);
       continue;
     }
-    if (!passage) onPassage?.(passage = player.begin());
+    if (!passage) {
+      passage = player.begin();
+      onPassage?.(passage);
+    }
     const begin = clock(), before = audio.length;
     const trimmer = new SilenceTrimmer(RATE, (pcm) => {
       audio.push(pcm);
       player.write(pcm);
-    });
+    }, longestPause(language));
     await tts[language].call("extend", { text: piece, fresh: true, final: true }, (pcm) => {
       first ||= clock();
       trimmer.add(pcm);
@@ -108,7 +111,7 @@ export async function flow({ tts, player, pace, clauses, typing, whole = false, 
         audio.push(pcm);
         player.write(pcm);
       });
-      current = { audio, passage, stretcher, trimmer: new SilenceTrimmer(RATE, (pcm) => stretcher.add(pcm)),
+      current = { audio, passage, stretcher, trimmer: new SilenceTrimmer(RATE, (pcm) => stretcher.add(pcm), longestPause(language)),
         heardAt, start: now, first: 0, busy: 0, length: 0, count: 0, released: false };
     }
     const active = current;

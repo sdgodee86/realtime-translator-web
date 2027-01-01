@@ -23,6 +23,7 @@ export const GROUPS = {
   speaker: { files: ["speaker.onnx"], bytes: 28_281_165 },
   english: { files: ["en.main.onnx", "en.flow.onnx", "en.encoder.onnx", "en.embedding.f16", "en.bos.f32", "en.config.json", "en.vocab.tsv", "decoder.onnx",
     "en.voice.anna.f16", "en.voice.vera.f16", "en.voice.charles.f16", "en.voice.michael.f16"], bytes: 217_723_336 },
+  japanese: { files: ["ja.main.onnx", "ja.flow.onnx", "ja.encoder.onnx", "ja.embedding.f16", "ja.bos.f32", "ja.config.json", "ja.vocab.tsv", "ja.decoder.onnx"], bytes: 203_707_976 },
 };
 
 /** 公開的網站沒有模仿聲音唸英文用的編碼器，英文只能用內建聲音。 */

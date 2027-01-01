@@ -15,7 +15,7 @@ const asked = new URLSearchParams(location.search).get("model");
 export const SMALL = asked === "small" || (MOBILE && asked !== "standard");
 const MODEL = MODELS[SMALL ? "small" : "standard"];
 export const BYTES = MODEL.bytes;
-const TARGETS = { zh: MODEL.chinese, en: "英语" };
+const TARGETS = { zh: MODEL.chinese, en: "英语", ja: "日语" };
 const WORDS = { 内用: "在店里吃", 外带: "打包带走" };      // 模型會誤解的台灣說法，翻譯前先換掉；可以自己加（用簡體字）
 
 const engine = () => {
@@ -112,12 +112,17 @@ export class Translator {
     }
   }
 
+  slots = ["zh", "en"];      // 兩個位置各記住一個方向的提示詞，不必每次重算
+  recent = 0;
+
   async ask(text, to, signal) {
-    if (to === "en") for (const [word, known] of Object.entries(WORDS)) text = text.replaceAll(word, known);
+    if (!this.slots.includes(to)) this.slots[1 - this.recent] = to;
+    this.recent = this.slots.indexOf(to);
+    if (to !== "zh") for (const [word, known] of Object.entries(WORDS)) text = text.replaceAll(word, known);
     const { choices } = await this.wllama.createChatCompletion({
       messages: [{ role: "user", content: `将以下文本翻译为${TARGETS[to]}，注意只需要输出翻译后的结果，不要额外解释：\n\n${text}` }],
       temperature: 0, repeat_penalty: 1.05, max_tokens: 400, cache_prompt: true,
-      id_slot: to === "zh" ? 0 : 1,          // 兩個方向各記住自己的提示詞，不必每次重算
+      id_slot: this.recent,
       abortSignal: signal,
     });
     return choices[0].message.content.trim();

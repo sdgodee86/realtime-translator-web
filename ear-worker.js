@@ -7,13 +7,15 @@ const WIDTH = BINS * 7;
 let asr, vad, tokens, norm, speaker;
 let live = null;
 
-const LANGUAGES = { auto: 0, zh: 3, en: 4 };
+const LANGUAGES = { auto: 0, zh: 3, en: 4, ja: 11 };
+const MARKS = [["zh", "zh"], ["yue", "zh"], ["en", "en"], ["ja", "ja"], ["ko", "ko"]];      // 語言標記，以及算成哪種語言
+const PAIR = ["zh", "en"];
 const SURE = 1.5 * EAR_RATE;       // 聲音太短時，語言常判斷錯
 
-/** 傳回 {text, language}。itn 為真時有標點，但會把「兩個」寫成「2個」。language 為 auto 時自動判斷中文或英文。 */
-async function recognize(pcm, itn, language = "zh") {
+/** 傳回 {text, language}。itn 為真時有標點，但會把「兩個」寫成「2個」。language 為 auto 時自動判斷是 pair 中的哪一種。 */
+async function recognize(pcm, itn, language = "zh", pair = PAIR) {
   const frames = fbank(pcm), total = frames.length / BINS;
-  if (total < 7) return { text: "", language };
+  if (total < 7) return { text: "", language: language === "auto" ? pair[0] : language };
   const length = Math.floor((total - 7) / 6) + 1, features = new Float32Array(length * WIDTH);   // 每 7 格合併、每次前進 6 格
   for (let i = 0; i < length; i++) features.set(frames.subarray(i * 6 * BINS, (i * 6 + 7) * BINS), i * WIDTH);
   for (let i = 0; i < features.length; i++) features[i] = (features[i] + norm.mean[i % WIDTH]) * norm.scale[i % WIDTH];
@@ -33,16 +35,19 @@ async function recognize(pcm, itn, language = "zh") {
   }
   text = text.replaceAll("▁", " ").trim();
   if (language === "auto") {
-    const mark = (name) => logits.data[tokens.indexOf(`<|${name}|>`)];       // 第一格是語言標記
-    language = Math.max(mark("zh"), mark("yue")) >= mark("en") ? "zh" : "en";
-    if (/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(text)) return recognize(pcm, itn, language);
-    language = languageOf(text, language);
+    const mark = ([name]) => logits.data[tokens.indexOf(`<|${name}|>`)];       // 第一格是語言標記
+    const ranked = MARKS.toSorted((a, b) => mark(b) - mark(a)).map(([, name]) => name), likely = ranked.find((name) => pair.includes(name));
+    // 聽成這兩種以外的語言時，指定語言重來
+    const foreign = /\p{Script=Hangul}/u.test(text) || (pair.includes("ja") ? !pair.includes(ranked[0]) : /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text));
+    if (foreign) return recognize(pcm, itn, likely);
+    language = languageOf(text, likely, pair);
   }
+  if (language === "ja") text = text.replace(/(?<=[^\x00-\x7f]) +| +(?=[^\x00-\x7f])/g, "");      // 日文的詞之間不空格
   return { text, language };
 }
 
 /** 有標點的結果；遇到數字就改用保留原字的版本（沒有標點），digits 為真時不改。超過 25 秒時，在最安靜的地方切開。 */
-async function transcribe(pcm, language = "zh", digits = language !== "zh") {
+async function transcribe(pcm, language = "zh", digits = language !== "zh", pair = PAIR) {
   let text = "", found = null;
   while (pcm.length) {
     let end = pcm.length;
@@ -53,7 +58,7 @@ async function transcribe(pcm, language = "zh", digits = language !== "zh") {
         if (level < quietest) [quietest, end] = [level, at + 800];
       }
     }
-    const part = pcm.subarray(0, end), { text: marked, language: heard } = await recognize(part, true, language);
+    const part = pcm.subarray(0, end), { text: marked, language: heard } = await recognize(part, true, language, pair);
     found ??= heard;
     if (heard === "en" && text) text += " ";
     text += !digits && /\d/.test(marked) ? (await recognize(part, false)).text : marked;
@@ -131,7 +136,7 @@ class PauseDetector {
 
 /** 一直收音並辨識，送出 {preview}、{heard}、{clause}。instant：連續兩次辨識相同的字就先送出，不等整句說完。
  * language 為 auto 時每句話自動判斷語言，送出部分內容後，這句就不再改。 */
-async function listen({ pause, instant, language = "zh", digits }, send) {
+async function listen({ pause, instant, language = "zh", digits, pair }, send) {
   const detector = new PauseDetector(pause), state = live = { queue: [], ending: false, stopped: false, wake: null };
   let rest = new Float32Array(0), at = clock();
   let spoken = "", previous = "", settled = language, guess = language, previousAt = 0, nextPreview = 0, wasPausing = false;
@@ -148,7 +153,7 @@ async function listen({ pause, instant, language = "zh", digits }, send) {
     rest = pcm;
     if (closing) utterance ??= detector.cut();
     if (utterance) {
-      const { text, language: found } = await transcribe(utterance.pcm, settled, digits);
+      const { text, language: found } = await transcribe(utterance.pcm, settled, digits, pair);
       send({ preview: "" });
       if (count(text)) send({ heard: text, count: count(text), seconds: utterance.seconds });
       // 就算沒有新字，也要通知這句說完了
@@ -163,7 +168,7 @@ async function listen({ pause, instant, language = "zh", digits }, send) {
       wasPausing = detector.pausing;
       const current = detector.current;
       if (!current || (clock() < nextPreview && !paused)) continue;
-      const begin = clock(), { text, language: found } = await transcribe(current, settled, digits), done = clock();
+      const begin = clock(), { text, language: found } = await transcribe(current, settled, digits, pair), done = clock();
       const same = settled !== "auto" || found === guess;       // 剛開口時常判斷錯語言，前後兩次相同才顯示在對話裡，泡泡才不會左右跳
       const sure = settled !== "auto" || (found === guess && current.length >= SURE);
       guess = found;

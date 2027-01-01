@@ -45,10 +45,27 @@ export function trimReference(pcm, rate = RATE) {
   return pcm.slice(Math.max(0, first - 2) * size, Math.min(level.length, last + 3) * size);
 }
 
-/** 邊寫入邊去掉頭尾的靜音。 */
+/** 把參考聲音裡較長的停頓縮短到 longest 秒。日文模型會學參考聲音的節奏，在句子中間停很久。 */
+export function shortenPauses(pcm, rate, longest = 0.25) {
+  const level = levels(pcm, rate), size = rate / 50, kept = [];
+  if (!level.length) return pcm;
+  const threshold = 0.12 * level.toSorted((a, b) => a - b)[Math.floor(level.length * 0.95)];
+  let quiet = 0;
+  level.forEach((v, i) => {
+    quiet = v > threshold ? 0 : quiet + 1;
+    if (quiet * 0.02 <= longest) kept.push(pcm.subarray(i * size, (i + 1) * size));
+  });
+  return join(kept);
+}
+
+/** 日文句中的停頓最長幾秒；其他語言不縮短。 */
+export const longestPause = (language) => (language === "ja" ? 0.4 : Infinity);
+
+/** 邊寫入邊去掉頭尾的靜音；句中的停頓超過 longest 秒時縮短成 longest 秒。 */
 export class SilenceTrimmer {
-  constructor(rate, write) {
+  constructor(rate, write, longest = Infinity) {
     this.keep = Math.round(rate * 0.06);
+    this.most = longest * rate;
     this.write = write;
     this.held = new Float32Array(0);
     this.started = false;
@@ -61,7 +78,9 @@ export class SilenceTrimmer {
       this.held = all;
       return;
     }
-    const first = this.started ? 0 : Math.max(0, all.findIndex(loud) - this.keep);
+    const start = all.findIndex(loud), long = this.started && start > this.most;
+    const first = long ? start - this.most / 2 : this.started ? 0 : Math.max(0, start - this.keep);
+    if (long) this.write(all.slice(0, this.most / 2));
     this.started = true;
     this.write(all.slice(first, last + 1));
     this.held = all.slice(last + 1);
