@@ -108,7 +108,7 @@ function paint() {
   $("meter").hidden = !listening;
   $("words").hidden = !typing || Boolean(listening);
   $("words").placeholder = `輸入${speaking(direction, pair)}`;
-  $("written").hidden = $("words").hidden || !ambiguous();
+  $("written").hidden = view !== "talk" || $("words").hidden || !ambiguous();
   $("send").hidden = $("words").hidden || Boolean(job);
   $("send").disabled = !ready || !able || !speaks($("words").value);
   $("halt").hidden = !job;
